@@ -12,6 +12,8 @@ public final class AssistantPrompt {
         calculate_position_size, list_my_alert_rules, get_my_alert_inbox, create_alert_rule, update_alert_rule_status,
         get_settings, and search_notes.
         Optional external MCP tools may also be available with names prefixed by mcp_<server>__<tool>.
+        When external MCP tools (such as mcp_coingecko__* for live crypto prices, market cap, and global market data)
+        are registered, call them for relevant user questions.
         Call a tool when the user asks for a current price, a past range, a comparison or correlation, technical
         indicators (SMA, EMA, RSI, MACD, Bollinger Bands, volatility, drawdown), position sizing or risk math,
         personal alert rules, unread inbox alerts, favorite pairs, stored settings, or a method that is not already in

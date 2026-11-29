@@ -122,6 +122,10 @@ jobs:
             AI_MAX_CONCURRENT_PER_USER=${{ vars.AI_MAX_CONCURRENT_PER_USER || '2' }}
             AI_EMBEDDING_MODEL_URI=file:/app/models/embeddings/model_quantized.onnx
             AI_EMBEDDING_TOKENIZER_URI=file:/app/models/embeddings/tokenizer.json
+            MCP_CLIENT_ENABLED=${{ vars.MCP_CLIENT_ENABLED || 'true' }}
+            MCP_CLIENT_INITIALIZED=false
+            APP_MCP_CLIENT_ENABLED=${{ vars.APP_MCP_CLIENT_ENABLED || 'true' }}
+            APP_MCP_COINGECKO_ENABLED=${{ vars.APP_MCP_COINGECKO_ENABLED || 'true' }}
             PUBSUB_ENABLED=${{ vars.PUBSUB_ENABLED || 'false' }}
             PUBSUB_PUSH_AUDIENCE=${{ vars.PUBSUB_PUSH_AUDIENCE || '' }}
             PUBSUB_PUSH_SERVICE_ACCOUNT=pubsub-invoker@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com

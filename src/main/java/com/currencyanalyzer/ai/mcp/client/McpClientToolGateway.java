@@ -152,7 +152,15 @@ public class McpClientToolGateway {
 
     private DiscoverySnapshot discoverFor(McpServerEndpoint endpoint) {
         String serverKey = normalizeServerKey(endpoint.serverName());
-        return discoveryCache.get(serverKey, ignored -> buildSnapshot(endpoint, serverKey));
+        DiscoverySnapshot cached = discoveryCache.getIfPresent(serverKey);
+        if (cached != null) {
+            return cached;
+        }
+        DiscoverySnapshot fresh = buildSnapshot(endpoint, serverKey);
+        if (fresh.status().lastError() == null) {
+            discoveryCache.put(serverKey, fresh);
+        }
+        return fresh;
     }
 
     private DiscoverySnapshot buildSnapshot(McpServerEndpoint endpoint, String serverKey) {

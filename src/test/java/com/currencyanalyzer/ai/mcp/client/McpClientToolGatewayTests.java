@@ -353,6 +353,63 @@ class McpClientToolGatewayTests {
         }
     }
 
+    @Test
+    void allowsExactCoinGeckoReadToolsAndRecoversImmediatelyAfterTransientDiscoveryFailure() {
+        McpClientGatewayProperties props = new McpClientGatewayProperties();
+        props.setEnabled(true);
+        ServerPolicy policy = new ServerPolicy();
+        policy.setEnabled(true);
+        policy.setAllowWriteTools(false);
+        policy.setAllowedTools(List.of("search_docs", "execute", "execute_order"));
+        props.setServers(Map.of("coingecko", policy));
+
+        AtomicInteger attempt = new AtomicInteger(0);
+        McpServerEndpoint endpoint = new McpServerEndpoint() {
+            @Override
+            public String serverName() {
+                return "coingecko";
+            }
+
+            @Override
+            public String serverImplementation() {
+                return "coingecko:8.3.1";
+            }
+
+            @Override
+            public List<DiscoveredTool> listTools() {
+                if (attempt.incrementAndGet() <= 2) {
+                    throw new IllegalStateException("Temporary DNS glitch");
+                }
+                return List.of(
+                    new DiscoveredTool("search_docs", "Search SDK docs", null, true),
+                    new DiscoveredTool("execute", "Run read-only SDK query", null, true),
+                    new DiscoveredTool("execute_order", "Write order blocked", null, true)
+                );
+            }
+
+            @Override
+            public ToolInvocationOutcome callTool(String remoteToolName, Map<String, Object> arguments) {
+                return new ToolInvocationOutcome(false, "{\"result\":{\"bitcoin\":{\"usd\":60000}}}");
+            }
+        };
+
+        McpClientToolGateway gateway = new McpClientToolGateway(List.of(endpoint), props, AiMetrics.noop(), FIXED_CLOCK, Set.of());
+        try {
+            // First discovery attempt fails -> active callbacks empty, error recorded, NOT cached
+            assertTrue(gateway.activeToolCallbacks().isEmpty());
+            assertEquals("Temporary DNS glitch", gateway.serverStatuses().getFirst().lastError());
+
+            // Third call succeeds immediately without needing refreshTools()
+            List<String> active = gateway.activeToolCallbacks().stream()
+                .map(cb -> cb.getToolDefinition().name())
+                .toList();
+            assertEquals(List.of("mcp_coingecko__search_docs", "mcp_coingecko__execute"), active);
+            assertTrue(gateway.serverStatuses().getFirst().blockedTools().contains("execute_order (write_blocked)"));
+        } finally {
+            gateway.shutdown();
+        }
+    }
+
     private static ToolCallback callbackNamed(List<ToolCallback> callbacks, String expectedName) {
         return callbacks.stream()
             .filter(cb -> expectedName.equals(cb.getToolDefinition().name()))

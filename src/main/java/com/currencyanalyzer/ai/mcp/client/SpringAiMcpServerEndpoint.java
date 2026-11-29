@@ -21,6 +21,7 @@ public class SpringAiMcpServerEndpoint implements McpServerEndpoint {
 
     private final McpSyncClient client;
     private final String logicalServerName;
+    private final Object initLock = new Object();
 
     public SpringAiMcpServerEndpoint(McpSyncClient client) {
         this.client = Objects.requireNonNull(client, "client must not be null");
@@ -44,6 +45,7 @@ public class SpringAiMcpServerEndpoint implements McpServerEndpoint {
 
     @Override
     public List<DiscoveredTool> listTools() {
+        ensureInitialized();
         McpSchema.ListToolsResult result = client.listTools();
         if (result == null || result.tools() == null || result.tools().isEmpty()) {
             return List.of();
@@ -66,6 +68,7 @@ public class SpringAiMcpServerEndpoint implements McpServerEndpoint {
 
     @Override
     public ToolInvocationOutcome callTool(String remoteToolName, Map<String, Object> arguments) {
+        ensureInitialized();
         Map<String, Object> args = arguments == null ? Map.of() : arguments;
         McpSchema.CallToolResult result = client.callTool(new McpSchema.CallToolRequest(remoteToolName, args));
         if (result == null) {
@@ -74,6 +77,17 @@ public class SpringAiMcpServerEndpoint implements McpServerEndpoint {
         boolean isError = Boolean.TRUE.equals(result.isError());
         String combined = flattenContent(result);
         return new ToolInvocationOutcome(isError, combined);
+    }
+
+    private void ensureInitialized() {
+        if (client.isInitialized()) {
+            return;
+        }
+        synchronized (initLock) {
+            if (!client.isInitialized()) {
+                client.initialize();
+            }
+        }
     }
 
     private McpSchema.Implementation safeServerInfo() {

@@ -46,8 +46,9 @@ Notes are searched by meaning with a local multilingual embedding model (`paraph
 
 AskAI can optionally connect to external Model Context Protocol (MCP) servers over Streamable HTTP or SSE using `spring-ai-starter-mcp-client`, governed by a fail-closed security gateway (`com.currencyanalyzer.ai.mcp.client`):
 
-- Both Spring AI MCP discovery (`MCP_CLIENT_ENABLED`) and the gateway (`APP_MCP_CLIENT_ENABLED`) default to `false`. Raw `spring.ai.mcp.client.toolcallback.enabled` stays `false` so unguarded remote tools are never injected directly into the LLM prompt.
-- Configure external connections under `spring.ai.mcp.client.streamable-http.connections.<server>` and grant an explicit per-server policy under `app.ai.mcp.client.servers.<server>`:
+- Locally and in tests, Spring AI MCP discovery (`MCP_CLIENT_ENABLED`) and the gateway (`APP_MCP_CLIENT_ENABLED`) default to `false`, and raw `spring.ai.mcp.client.toolcallback.enabled` stays `false` so unguarded remote tools are never injected directly into the LLM prompt.
+- A keyless, read-only public connection for **CoinGecko MCP** (`https://mcp.api.coingecko.com/mcp`, allowlisted tools `search_docs` and `execute`) is pre-wired in `application.yml` with lazy initialization (`MCP_CLIENT_INITIALIZED=false`) so startup never depends on remote reachability, and is enabled automatically on Cloud Run via `.github/workflows/deploy-cloud-run.yml` (`MCP_CLIENT_ENABLED`, `APP_MCP_CLIENT_ENABLED`, `APP_MCP_COINGECKO_ENABLED` act as instant kill switches).
+- Configure additional external connections under `spring.ai.mcp.client.streamable-http.connections.<server>` and grant an explicit per-server policy under `app.ai.mcp.client.servers.<server>`:
 
 ```yaml
 spring:

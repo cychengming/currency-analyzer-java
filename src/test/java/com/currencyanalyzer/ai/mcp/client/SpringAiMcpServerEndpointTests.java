@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -29,6 +30,7 @@ class SpringAiMcpServerEndpointTests {
         McpSyncClient client = mock(McpSyncClient.class);
         when(client.getClientInfo()).thenReturn(new McpSchema.Implementation("currency-analyzer-java - fred", "1.0.0"));
         when(client.getServerInfo()).thenReturn(new McpSchema.Implementation("fred-server", "2.1.0"));
+        when(client.isInitialized()).thenReturn(false, false, true);
 
         McpSchema.Tool readTool = new McpSchema.Tool(
             "get_cpi",
@@ -93,6 +95,7 @@ class SpringAiMcpServerEndpointTests {
 
         ArgumentCaptor<McpSchema.CallToolRequest> requestCaptor = ArgumentCaptor.forClass(McpSchema.CallToolRequest.class);
         verify(client).callTool(requestCaptor.capture());
+        verify(client, times(1)).initialize();
         assertEquals("get_cpi", requestCaptor.getValue().name());
         assertEquals(Map.of("country", "US"), requestCaptor.getValue().arguments());
     }

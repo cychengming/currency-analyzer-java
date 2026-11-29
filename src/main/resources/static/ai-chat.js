@@ -551,6 +551,15 @@
         if (TOOL_META[tool]) {
             return TOOL_META[tool];
         }
+        if (typeof tool === 'string' && tool.startsWith('mcp_') && tool.includes('__')) {
+            const sep = tool.indexOf('__');
+            const server = tool.slice(4, sep) || 'external';
+            const remote = tool.slice(sep + 2) || 'tool';
+            return {
+                title: `MCP · ${server} · ${remote}`,
+                activeLabel: `Querying ${formatFallbackToolName(server)} MCP`
+            };
+        }
         return {
             title: formatFallbackToolName(tool),
             activeLabel: 'Running assistant tool'
@@ -610,6 +619,12 @@
                 args.limit != null ? `limit ${args.limit}` : ''
             ]);
         }
+        if (typeof tool === 'string' && tool.startsWith('mcp_')) {
+            const preview = String(args.intent || args.query || args.pair || '').trim();
+            if (preview) {
+                return preview.length > 36 ? `${preview.slice(0, 33)}...` : preview;
+            }
+        }
         return args.pair ? String(args.pair) : '';
     }
 
@@ -656,6 +671,10 @@
         if (summary.unread_count != null) hints.push(`${summary.unread_count} unread`);
         if (summary.created === true) hints.push('Created');
         if (summary.updated === true) hints.push('Updated');
+        if (summary.source === 'external_mcp' && summary.server) {
+            hints.push(`MCP · ${summary.server}`);
+            if (summary.truncated === true) hints.push('truncated');
+        }
         return hints;
     }
 
