@@ -3,12 +3,11 @@ package com.currencyanalyzer.ai.mcp.client;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.Optional;
 
 /**
- * Thread-safe sliding circuit breaker isolating external MCP server failures from AskAI turns.
+ * Thread-safe, generation-guarded circuit breaker isolating external MCP server failures from AskAI turns.
+ * Late completions carrying stale permit generations cannot reopen or close a newer state epoch.
  */
 public final class McpServerCircuitBreaker {
 
@@ -18,13 +17,17 @@ public final class McpServerCircuitBreaker {
         HALF_OPEN
     }
 
+    public record Permit(long generation, boolean halfOpenProbe) {
+    }
+
     private final int failureThreshold;
     private final Duration openDuration;
     private final Clock clock;
-    private final AtomicReference<State> state = new AtomicReference<>(State.CLOSED);
-    private final AtomicInteger consecutiveFailures = new AtomicInteger(0);
-    private final AtomicReference<Instant> openedAt = new AtomicReference<>(Instant.EPOCH);
-    private final AtomicBoolean halfOpenProbeInFlight = new AtomicBoolean(false);
+    private final Object lock = new Object();
+    private State state = State.CLOSED;
+    private int consecutiveFailures;
+    private Instant openedAt = Instant.EPOCH;
+    private long generation;
 
     public McpServerCircuitBreaker(int failureThreshold, Duration openDuration, Clock clock) {
         this.failureThreshold = Math.max(1, failureThreshold);
@@ -32,43 +35,70 @@ public final class McpServerCircuitBreaker {
         this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
-    public boolean tryAcquirePermission() {
-        State current = state.get();
-        if (current == State.CLOSED) {
-            return true;
-        }
-        if (current == State.OPEN) {
-            Instant openStart = openedAt.get();
-            if (!clock.instant().isBefore(openStart.plus(openDuration))
-                && halfOpenProbeInFlight.compareAndSet(false, true)) {
-                state.compareAndSet(State.OPEN, State.HALF_OPEN);
-                return true;
+    public Optional<Permit> tryAcquirePermit() {
+        synchronized (lock) {
+            if (state == State.CLOSED) {
+                return Optional.of(new Permit(generation, false));
             }
-            return false;
+            if (state == State.OPEN && !clock.instant().isBefore(openedAt.plus(openDuration))) {
+                generation++;
+                state = State.HALF_OPEN;
+                return Optional.of(new Permit(generation, true));
+            }
+            return Optional.empty();
         }
-        return false;
     }
 
-    public void recordSuccess() {
-        consecutiveFailures.set(0);
-        halfOpenProbeInFlight.set(false);
-        state.set(State.CLOSED);
+    public void recordSuccess(Permit permit) {
+        if (permit == null) {
+            return;
+        }
+        synchronized (lock) {
+            if (permit.generation() != this.generation || state == State.OPEN) {
+                return;
+            }
+            if (state == State.HALF_OPEN && permit.halfOpenProbe()) {
+                consecutiveFailures = 0;
+                state = State.CLOSED;
+                generation++;
+            } else if (state == State.CLOSED) {
+                consecutiveFailures = 0;
+            }
+        }
     }
 
-    public void recordFailure() {
-        State current = state.get();
-        halfOpenProbeInFlight.set(false);
-        if (current == State.HALF_OPEN || consecutiveFailures.incrementAndGet() >= failureThreshold) {
-            openedAt.set(clock.instant());
-            state.set(State.OPEN);
+    public void recordFailure(Permit permit) {
+        if (permit == null) {
+            return;
+        }
+        synchronized (lock) {
+            if (permit.generation() != this.generation) {
+                return;
+            }
+            if (state == State.HALF_OPEN && permit.halfOpenProbe()) {
+                openedAt = clock.instant();
+                state = State.OPEN;
+                generation++;
+            } else if (state == State.CLOSED) {
+                consecutiveFailures++;
+                if (consecutiveFailures >= failureThreshold) {
+                    openedAt = clock.instant();
+                    state = State.OPEN;
+                    generation++;
+                }
+            }
         }
     }
 
     public State state() {
-        return state.get();
+        synchronized (lock) {
+            return state;
+        }
     }
 
     public int consecutiveFailures() {
-        return consecutiveFailures.get();
+        synchronized (lock) {
+            return consecutiveFailures;
+        }
     }
 }

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * {@link McpServerEndpoint} adapter backed by a Spring AI {@link McpSyncClient}.
@@ -21,7 +22,7 @@ public class SpringAiMcpServerEndpoint implements McpServerEndpoint {
 
     private final McpSyncClient client;
     private final String logicalServerName;
-    private final Object initLock = new Object();
+    private final ReentrantLock initLock = new ReentrantLock();
 
     public SpringAiMcpServerEndpoint(McpSyncClient client) {
         this.client = Objects.requireNonNull(client, "client must not be null");
@@ -55,7 +56,7 @@ public class SpringAiMcpServerEndpoint implements McpServerEndpoint {
             if (tool == null || tool.name() == null || tool.name().isBlank()) {
                 continue;
             }
-            boolean readOnly = tool.annotations() == null || !Boolean.FALSE.equals(tool.annotations().readOnlyHint());
+            boolean readOnly = tool.annotations() != null && Boolean.TRUE.equals(tool.annotations().readOnlyHint());
             tools.add(new DiscoveredTool(
                 tool.name().trim(),
                 tool.description() == null ? "" : tool.description().trim(),
@@ -83,10 +84,18 @@ public class SpringAiMcpServerEndpoint implements McpServerEndpoint {
         if (client.isInitialized()) {
             return;
         }
-        synchronized (initLock) {
+        try {
+            initLock.lockInterruptibly();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while initializing MCP client", exception);
+        }
+        try {
             if (!client.isInitialized()) {
                 client.initialize();
             }
+        } finally {
+            initLock.unlock();
         }
     }
 

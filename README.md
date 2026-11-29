@@ -76,7 +76,7 @@ app:
               - get_fred_series
 ```
 
-- **Guardrails:** Wildcard `allowed-tools` (`*`) are ignored (fail-closed), remote tools are namespaced as `mcp_<server>__<tool>` to prevent built-in shadowing, mutating tools are blocked unless `allow-write-tools: true`, every server has a semaphore bulkhead, timeout, and sliding circuit breaker, and outputs are stripped of DSML and wrapped with `"untrusted": true`.
+- **Guardrails:** Wildcard `allowed-tools` (`*`) are ignored (fail-closed), remote tools are namespaced as `mcp_<server>__<tool>` to prevent built-in shadowing, tools missing `readOnlyHint: true` or starting with write verbs (`publish_note`, `createOrder`, `deleteAlert`, etc.) are blocked unless `allow-write-tools: true`, tool descriptions (`1024` chars) and parameter schemas (`4096` chars) are DSML-stripped and bounded against prompt poisoning, `listTools()` discovery runs under a `3s` timeout with a `30s` failure backoff cache, a generation-guarded circuit breaker rejects stale late completions, and tool outputs are wrapped with `"untrusted": true`.
 - **Admin Inspection:** Authenticated `ROLE_ADMIN` users can inspect server states, circuit breakers, and active tools at `GET /api/ai/mcp/servers` and invalidate discovery caches via `POST /api/ai/mcp/servers/refresh`.
 
 ## Enable SonarQube Cloud

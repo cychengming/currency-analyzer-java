@@ -41,13 +41,22 @@ class SpringAiMcpServerEndpointTests {
             new McpSchema.ToolAnnotations(null, true, false, true, false, false),
             null
         );
-        McpSchema.Tool writeTool = new McpSchema.Tool(
+        McpSchema.Tool nullAnnotationsTool = new McpSchema.Tool(
             "publish_note",
             null,
             null,
             Map.of(),
             null,
             null,
+            null
+        );
+        McpSchema.Tool nullHintTool = new McpSchema.Tool(
+            "unspecified_hint",
+            null,
+            "No explicit readOnlyHint",
+            Map.of(),
+            null,
+            new McpSchema.ToolAnnotations(null, null, false, false, false, false),
             null
         );
         McpSchema.Tool explicitFalseTool = new McpSchema.Tool(
@@ -60,7 +69,7 @@ class SpringAiMcpServerEndpointTests {
             null
         );
         when(client.listTools()).thenReturn(new McpSchema.ListToolsResult(
-            Arrays.asList(readTool, writeTool, explicitFalseTool, null),
+            Arrays.asList(readTool, nullAnnotationsTool, nullHintTool, explicitFalseTool, null),
             null
         ));
         McpSchema.Content nonText = mock(McpSchema.Content.class);
@@ -79,15 +88,17 @@ class SpringAiMcpServerEndpointTests {
         assertEquals("fred-server:2.1.0", endpoint.serverImplementation());
 
         List<McpServerEndpoint.DiscoveredTool> tools = endpoint.listTools();
-        assertEquals(3, tools.size());
+        assertEquals(4, tools.size());
         assertEquals("get_cpi", tools.get(0).name());
         assertTrue(tools.get(0).readOnlyHint());
         assertTrue(tools.get(0).inputSchemaJson().contains("\"country\""));
         assertEquals("publish_note", tools.get(1).name());
-        assertTrue(tools.get(1).readOnlyHint());
+        assertFalse(tools.get(1).readOnlyHint());
         assertEquals("", tools.get(1).description());
         assertEquals("{\"type\":\"object\",\"properties\":{}}", tools.get(1).inputSchemaJson());
+        assertEquals("unspecified_hint", tools.get(2).name());
         assertFalse(tools.get(2).readOnlyHint());
+        assertFalse(tools.get(3).readOnlyHint());
 
         McpServerEndpoint.ToolInvocationOutcome outcome = endpoint.callTool("get_cpi", Map.of("country", "US"));
         assertFalse(outcome.isError());

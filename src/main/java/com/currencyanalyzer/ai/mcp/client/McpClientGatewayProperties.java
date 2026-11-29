@@ -14,6 +14,8 @@ public class McpClientGatewayProperties {
 
     private static final int MIN_TIMEOUT_SECONDS = 1;
     private static final int MAX_TIMEOUT_SECONDS = 60;
+    private static final int MIN_DISCOVERY_TIMEOUT_SECONDS = 1;
+    private static final int MAX_DISCOVERY_TIMEOUT_SECONDS = 15;
     private static final int MIN_CONCURRENT_CALLS = 1;
     private static final int MAX_CONCURRENT_CALLS = 32;
     private static final int MIN_RESULT_CHARS = 256;
@@ -24,14 +26,18 @@ public class McpClientGatewayProperties {
     private static final int MAX_OPEN_SECONDS = 600;
     private static final int MIN_TOOL_CACHE_TTL_SECONDS = 10;
     private static final int MAX_TOOL_CACHE_TTL_SECONDS = 3_600;
+    private static final int MIN_DISCOVERY_BACKOFF_SECONDS = 5;
+    private static final int MAX_DISCOVERY_BACKOFF_SECONDS = 300;
 
     private boolean enabled;
     private int defaultTimeoutSeconds = 10;
+    private int defaultDiscoveryTimeoutSeconds = 3;
     private int defaultMaxConcurrentCalls = 4;
     private int defaultMaxResultChars = 4000;
     private int circuitBreakerFailureThreshold = 5;
     private int circuitBreakerOpenSeconds = 30;
     private int toolListCacheTtlSeconds = 300;
+    private int discoveryFailureBackoffSeconds = 30;
     private Map<String, ServerPolicy> servers = new LinkedHashMap<>();
 
     public boolean isEnabled() {
@@ -48,6 +54,16 @@ public class McpClientGatewayProperties {
 
     public void setDefaultTimeoutSeconds(int defaultTimeoutSeconds) {
         this.defaultTimeoutSeconds = clamp(defaultTimeoutSeconds, MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS);
+    }
+
+    public int getDefaultDiscoveryTimeoutSeconds() {
+        return defaultDiscoveryTimeoutSeconds;
+    }
+
+    public void setDefaultDiscoveryTimeoutSeconds(int defaultDiscoveryTimeoutSeconds) {
+        this.defaultDiscoveryTimeoutSeconds = clamp(
+            defaultDiscoveryTimeoutSeconds, MIN_DISCOVERY_TIMEOUT_SECONDS, MAX_DISCOVERY_TIMEOUT_SECONDS
+        );
     }
 
     public int getDefaultMaxConcurrentCalls() {
@@ -91,6 +107,16 @@ public class McpClientGatewayProperties {
     public void setToolListCacheTtlSeconds(int toolListCacheTtlSeconds) {
         this.toolListCacheTtlSeconds = clamp(
             toolListCacheTtlSeconds, MIN_TOOL_CACHE_TTL_SECONDS, MAX_TOOL_CACHE_TTL_SECONDS
+        );
+    }
+
+    public int getDiscoveryFailureBackoffSeconds() {
+        return discoveryFailureBackoffSeconds;
+    }
+
+    public void setDiscoveryFailureBackoffSeconds(int discoveryFailureBackoffSeconds) {
+        this.discoveryFailureBackoffSeconds = clamp(
+            discoveryFailureBackoffSeconds, MIN_DISCOVERY_BACKOFF_SECONDS, MAX_DISCOVERY_BACKOFF_SECONDS
         );
     }
 

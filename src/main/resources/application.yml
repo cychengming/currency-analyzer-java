@@ -12,7 +12,7 @@ spring:
         version: 1.0.0
         type: SYNC
         initialized: ${MCP_CLIENT_INITIALIZED:false}
-        request-timeout: ${MCP_CLIENT_REQUEST_TIMEOUT:20s}
+        request-timeout: ${MCP_CLIENT_REQUEST_TIMEOUT:15s}
         toolcallback:
           enabled: false
         streamable-http:
@@ -109,11 +109,13 @@ app:
       client:
         enabled: ${APP_MCP_CLIENT_ENABLED:false}
         default-timeout-seconds: ${APP_MCP_CLIENT_TIMEOUT_SECONDS:15}
+        default-discovery-timeout-seconds: ${APP_MCP_CLIENT_DISCOVERY_TIMEOUT_SECONDS:3}
         default-max-concurrent-calls: ${APP_MCP_CLIENT_MAX_CONCURRENT:4}
         default-max-result-chars: ${APP_MCP_CLIENT_MAX_RESULT_CHARS:4000}
         circuit-breaker-failure-threshold: ${APP_MCP_CLIENT_CB_FAILURE_THRESHOLD:5}
         circuit-breaker-open-seconds: ${APP_MCP_CLIENT_CB_OPEN_SECONDS:30}
         tool-list-cache-ttl-seconds: ${APP_MCP_CLIENT_TOOL_CACHE_TTL_SECONDS:300}
+        discovery-failure-backoff-seconds: ${APP_MCP_CLIENT_DISCOVERY_FAILURE_BACKOFF_SECONDS:30}
         servers:
           coingecko:
             enabled: ${APP_MCP_COINGECKO_ENABLED:false}
