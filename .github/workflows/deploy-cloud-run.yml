@@ -90,7 +90,7 @@ jobs:
           # ONNX Runtime + DeepSeek SSE streaming peaked at 1142 MiB RSS on 1 GiB
           # and triggered Cloud Run OOMKills mid-response. 2 vCPU / 2 GiB provides
           # ~900 MiB native headroom and eliminates single-core GC/ONNX latency.
-          # --no-cpu-throttling keeps instance-based billing.
+          # --cpu-throttling enables request-based billing (CPU allocated only during requests/startup).
           flags: >-
             --service-account=currency-analyzer-run@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com
             --add-cloudsql-instances=${{ env.CLOUD_SQL_CONNECTION_NAME }}
@@ -99,7 +99,7 @@ jobs:
             --timeout=300
             --min-instances=0
             --max-instances=1
-            --no-cpu-throttling
+            --cpu-throttling
           secrets: |
             DATABASE_PASSWORD=currency-db-password:latest
             DEEPSEEK_API_KEY=currency-deepseek-api-key:latest
@@ -122,6 +122,10 @@ jobs:
             AI_MAX_CONCURRENT_PER_USER=${{ vars.AI_MAX_CONCURRENT_PER_USER || '2' }}
             AI_EMBEDDING_MODEL_URI=file:/app/models/embeddings/model_quantized.onnx
             AI_EMBEDDING_TOKENIZER_URI=file:/app/models/embeddings/tokenizer.json
+            MCP_CLIENT_ENABLED=${{ vars.MCP_CLIENT_ENABLED || 'true' }}
+            MCP_CLIENT_INITIALIZED=false
+            APP_MCP_CLIENT_ENABLED=${{ vars.APP_MCP_CLIENT_ENABLED || 'true' }}
+            APP_MCP_COINGECKO_ENABLED=${{ vars.APP_MCP_COINGECKO_ENABLED || 'true' }}
             PUBSUB_ENABLED=${{ vars.PUBSUB_ENABLED || 'false' }}
             PUBSUB_PUSH_AUDIENCE=${{ vars.PUBSUB_PUSH_AUDIENCE || '' }}
             PUBSUB_PUSH_SERVICE_ACCOUNT=pubsub-invoker@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com
