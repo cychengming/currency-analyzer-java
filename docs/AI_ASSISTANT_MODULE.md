@@ -318,7 +318,11 @@ Proposed environment variables:
 AI_ASSISTANT_ENABLED=false
 DEEPSEEK_API_KEY=
 DEEPSEEK_MODEL=deepseek-flash
+DEEPSEEK_FLASH_MODEL=deepseek-flash
+DEEPSEEK_PRO_MODEL=deepseek-pro
 DEEPSEEK_BASE_URL=https://api.deepseek.com
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-2.5-flash
 AI_DAILY_REQUEST_LIMIT=50
 AI_DAILY_TOKEN_LIMIT=50000
 AI_MAX_INPUT_CHARS=8000
@@ -333,7 +337,7 @@ The model identifier should be configuration, not hard-coded in controllers. Sel
 
 - Authenticate every AI endpoint.
 - Enforce conversation ownership on every read and write.
-- Never expose `DEEPSEEK_API_KEY` to the frontend.
+- Never expose `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` to the frontend.
 - Rate-limit chat requests per username and IP address.
 - Enforce a global request/token budget and emergency kill switch.
 - Reject oversized messages and tool arguments.

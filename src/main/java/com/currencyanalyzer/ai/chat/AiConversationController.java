@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -31,24 +32,54 @@ public class AiConversationController {
         "Viewer accounts have read-only access and cannot use the AI assistant";
 
     private final AiConversationService conversationService;
+    private final AssistantModelCatalog modelCatalog;
     private final RoleGuard roleGuard;
     private final long streamTimeoutMillis;
 
     public AiConversationController(
         AiConversationService conversationService,
+        AssistantModelCatalog modelCatalog,
         RoleGuard roleGuard,
         @Value("${app.ai.request-timeout-seconds:60}") int requestTimeoutSeconds
     ) {
         this.conversationService = conversationService;
+        this.modelCatalog = modelCatalog;
         this.roleGuard = roleGuard;
         this.streamTimeoutMillis = (requestTimeoutSeconds + 10L) * 1000;
     }
 
+    @GetMapping("/models")
+    public List<AssistantModelCatalog.ModelOption> models(Authentication authentication) {
+        roleGuard.requireMemberOrAdmin(authentication, VIEWER_AI_DENIED);
+        return modelCatalog.options();
+    }
+
     @PostMapping
-    public ResponseEntity<AiConversation> create(Authentication authentication) {
+    public ResponseEntity<AiConversation> create(
+        Authentication authentication,
+        @RequestBody(required = false) CreateConversationRequest request
+    ) {
         roleGuard.requireMemberOrAdmin(authentication, VIEWER_AI_DENIED);
         return ResponseEntity.status(HttpStatus.CREATED)
-            .body(conversationService.create(authentication.getName()));
+            .body(conversationService.create(
+                authentication.getName(),
+                request == null ? null : request.model()
+            ));
+    }
+
+    @PatchMapping("/{conversationId}")
+    public ResponseEntity<AiConversation> updateModel(
+        Authentication authentication,
+        @PathVariable UUID conversationId,
+        @RequestBody(required = false) UpdateModelRequest request
+    ) {
+        roleGuard.requireMemberOrAdmin(authentication, VIEWER_AI_DENIED);
+        Optional<AiConversation> updated = conversationService.updateModel(
+            authentication.getName(),
+            conversationId,
+            request == null ? null : request.model()
+        );
+        return updated.map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     @GetMapping
@@ -126,5 +157,11 @@ public class AiConversationController {
     }
 
     public record SendMessageRequest(String message) {
+    }
+
+    public record CreateConversationRequest(String model) {
+    }
+
+    public record UpdateModelRequest(String model) {
     }
 }

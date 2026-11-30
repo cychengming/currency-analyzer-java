@@ -159,7 +159,8 @@ class AiUsageAndMetricsTests {
                 disabledRunner,
                 mock(KnowledgeRetriever.class),
                 usageService,
-                new AiRuntimeSupport(fixedClock, metrics, props)
+                new AiRuntimeSupport(fixedClock, metrics, props),
+                new AssistantModelCatalog(props)
             );
 
             UUID aliceConv1 = service.create("alice").id();
@@ -282,7 +283,13 @@ class AiUsageAndMetricsTests {
                 SpringAiChatRunner.StreamListener listener = invocation.getArgument(2);
                 listener.onUsage(10, 0);
                 throw new AiProviderException("Provider timeout");
-            }).when(springAiRunner).answer(anyString(), anyList(), any(SpringAiChatRunner.StreamListener.class), any(BooleanSupplier.class));
+            }).when(springAiRunner).answer(
+                anyString(),
+                anyList(),
+                any(SpringAiChatRunner.StreamListener.class),
+                any(BooleanSupplier.class),
+                anyString()
+            );
 
             AiUsageService usageService = new AiUsageService(usageRepo, fixedClock, metrics, props);
             AiConversationService service = new AiConversationService(
@@ -292,7 +299,8 @@ class AiUsageAndMetricsTests {
                 springAiRunner,
                 mock(KnowledgeRetriever.class),
                 usageService,
-                new AiRuntimeSupport(fixedClock, metrics, props)
+                new AiRuntimeSupport(fixedClock, metrics, props),
+                new AssistantModelCatalog(props)
             );
 
             UUID convId = service.create("alice").id();

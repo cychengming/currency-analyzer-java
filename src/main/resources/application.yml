@@ -96,6 +96,11 @@ app:
     deepseek:
       base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
       api-key: ${DEEPSEEK_API_KEY:}
+      flash-model: ${DEEPSEEK_FLASH_MODEL:${DEEPSEEK_MODEL:deepseek-flash}}
+      pro-model: ${DEEPSEEK_PRO_MODEL:deepseek-pro}
+    gemini:
+      api-key: ${GEMINI_API_KEY:}
+      model: ${GEMINI_MODEL:gemini-2.5-flash}
     knowledge:
       enabled: ${AI_KNOWLEDGE_ENABLED:true}
       max-notes: ${AI_KNOWLEDGE_MAX_NOTES:4}

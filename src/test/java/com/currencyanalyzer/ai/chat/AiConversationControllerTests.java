@@ -425,6 +425,123 @@ class AiConversationControllerTests {
         assertTrue(sizing.contains("\"exceeds_daily_risk_limit\":false"));
     }
 
+    @Test
+    void namesANewChatFromThePromptAndKeepsTheFullMessage() throws Exception {
+        String prompt = "Analyze USD/CNY (live spot 6.6604, 24h +0.09%) using recent price history "
+            + "and any relevant notes in our knowledge base. What key levels should I watch for alerts?";
+        MvcResult created = mockMvc.perform(post("/api/ai/conversations")
+                .with(user("title-user"))
+                .with(csrf()))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.model").value("deepseek-flash"))
+            .andExpect(jsonPath("$.provider").value("deepseek"))
+            .andReturn();
+        String id = JsonMapper.builder().build()
+            .readTree(created.getResponse().getContentAsString())
+            .get("id").asText();
+
+        MvcResult pending = mockMvc.perform(post("/api/ai/conversations/{id}/messages", id)
+                .with(user("title-user"))
+                .with(csrf())
+                .contentType("application/json")
+                .accept("text/event-stream")
+                .content("{\"message\":\"" + prompt.replace("\"", "") + "\"}"))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+        mockMvc.perform(asyncDispatch(pending))
+            .andExpect(status().isOk())
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("USD/CNY alert levels")));
+
+        mockMvc.perform(get("/api/ai/conversations").with(user("title-user")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].title").value("USD/CNY alert levels"));
+        mockMvc.perform(get("/api/ai/conversations/{id}/messages", id).with(user("title-user")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].content").value(prompt));
+
+        MvcResult followUp = mockMvc.perform(post("/api/ai/conversations/{id}/messages", id)
+                .with(user("title-user"))
+                .with(csrf())
+                .contentType("application/json")
+                .accept("text/event-stream")
+                .content("{\"message\":\"What about EUR/USD instead?\"}"))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+        mockMvc.perform(asyncDispatch(followUp)).andExpect(status().isOk());
+        mockMvc.perform(get("/api/ai/conversations").with(user("title-user")))
+            .andExpect(jsonPath("$[0].title").value("USD/CNY alert levels"));
+    }
+
+    @Test
+    void persistsTheSelectedModelAndFailsGeminiWhenItsKeyIsMissing() throws Exception {
+        mockMvc.perform(get("/api/ai/conversations/models"))
+            .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/ai/conversations/models").with(user("viewer").roles("VIEWER")))
+            .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/ai/conversations/models").with(user("model-user")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").value("deepseek-flash"))
+            .andExpect(jsonPath("$[1].id").value("deepseek-pro"))
+            .andExpect(jsonPath("$[2].id").value("gemini"))
+            .andExpect(jsonPath("$[2].label").value("Gemini"));
+
+        mockMvc.perform(post("/api/ai/conversations")
+                .with(user("model-user"))
+                .with(csrf())
+                .contentType("application/json")
+                .content("{\"model\":\"claude\"}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("DeepSeek Flash")));
+
+        MvcResult created = mockMvc.perform(post("/api/ai/conversations")
+                .with(user("model-user"))
+                .with(csrf())
+                .contentType("application/json")
+                .content("{\"model\":\"gemini\"}"))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.model").value("gemini"))
+            .andExpect(jsonPath("$.provider").value("gemini"))
+            .andReturn();
+        String id = JsonMapper.builder().build()
+            .readTree(created.getResponse().getContentAsString())
+            .get("id").asText();
+
+        MvcResult pending = mockMvc.perform(post("/api/ai/conversations/{id}/messages", id)
+                .with(user("model-user"))
+                .with(csrf())
+                .contentType("application/json")
+                .accept("text/event-stream")
+                .content("{\"message\":\"分析美元兑人民币关键价位\"}"))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+        mockMvc.perform(asyncDispatch(pending))
+            .andExpect(status().isOk())
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("GEMINI_API_KEY")));
+
+        mockMvc.perform(get("/api/ai/conversations").with(user("model-user")))
+            .andExpect(jsonPath("$[0].title").value("USD/CNY 关键价位"))
+            .andExpect(jsonPath("$[0].model").value("gemini"));
+        mockMvc.perform(get("/api/ai/conversations/{id}/messages", id).with(user("model-user")))
+            .andExpect(jsonPath("$[0].content").value("分析美元兑人民币关键价位"));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(
+                    "/api/ai/conversations/{id}", id)
+                .with(user("model-user"))
+                .with(csrf())
+                .contentType("application/json")
+                .content("{\"model\":\"deepseek-pro\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.model").value("deepseek-pro"))
+            .andExpect(jsonPath("$.provider").value("deepseek"));
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(
+                    "/api/ai/conversations/{id}", id)
+                .with(user("other-user"))
+                .with(csrf())
+                .contentType("application/json")
+                .content("{\"model\":\"gemini\"}"))
+            .andExpect(status().isNotFound());
+    }
+
     @TestConfiguration
     static class FakeProviderConfiguration {
 
