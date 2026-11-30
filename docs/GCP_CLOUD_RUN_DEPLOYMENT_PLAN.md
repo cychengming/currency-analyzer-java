@@ -179,10 +179,10 @@ Runs on pushes to `master` (once `vars.GCP_CLOUD_RUN_DEPLOY_ENABLED == 'true'`) 
 ## 4. Cloud Run Runtime Sizing, Sessions & Cost (`us-west1`)
 
 ### Phase 1 Runtime Configuration (Single Active Instance)
-- **CPU & Memory:** `--cpu=2 --memory=2Gi` (required for responsive Java 25 + local ONNX MiniLM inference + DeepSeek SSE streaming without OOM — 1 GiB peaked at 1142 MiB RSS and triggered Cloud Run OOMKills). Startup CPU boost and request concurrency stay on the service; instance-based billing stays `--no-cpu-throttling`.
-- **Concurrency & Scaling:** `--min-instances=0 --max-instances=1 --no-cpu-throttling --timeout=300`
+- **CPU & Memory:** `--cpu=2 --memory=2Gi` (required for responsive Java 25 + local ONNX MiniLM inference + DeepSeek SSE streaming without OOM — 1 GiB peaked at 1142 MiB RSS and triggered Cloud Run OOMKills). Startup CPU boost and request concurrency stay on the service; request-based billing is enabled via `--cpu-throttling`.
+- **Concurrency & Scaling:** `--min-instances=0 --max-instances=1 --cpu-throttling --timeout=300`
   - **Why `--max-instances=1`?** Spring Security currently stores HTTP sessions (`JSESSIONID`) in Tomcat memory, and `RagIngestionService` executes async chunk/embedding jobs in an in-process thread pool. Capping at 1 instance guarantees session continuity and prevents duplicate startup sync races.
-  - **Why `--no-cpu-throttling`?** Cloud Run throttles CPU to near-zero between HTTP responses by default, which would stall background `RagIngestionService` indexing jobs after `POST /api/rag/documents` or `POST /api/rag/sync` returns `202 Accepted`.
+  - **Why `--cpu-throttling`?** Enables request-based billing so Cloud Run bills CPU only during startup and active HTTP requests (lowering idle cost). Because CPU is throttled between HTTP responses, prefer Pub/Sub push (`/internal/pubsub/gcs-rag-sync`, `/internal/pubsub/monitoring-tick`) or active request traffic for RAG indexing and scheduled syncs rather than relying on idle background CPU after a `202 Accepted` response.
   - **Why `--timeout=300`?** Prevents Cloud Run from closing long-running DeepSeek SSE streaming responses prematurely.
   - **Why `--min-instances=0`?** Scales to zero when nobody is using the app so compute cost stays near zero.
 
