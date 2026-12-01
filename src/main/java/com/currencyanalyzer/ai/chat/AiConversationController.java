@@ -32,24 +32,61 @@ public class AiConversationController {
         "Viewer accounts have read-only access and cannot use the AI assistant";
 
     private final AiConversationService conversationService;
+    private final AssistantModelCatalog modelCatalog;
     private final RoleGuard roleGuard;
     private final long streamTimeoutMillis;
 
     public AiConversationController(
         AiConversationService conversationService,
+        AssistantModelCatalog modelCatalog,
         RoleGuard roleGuard,
         @Value("${app.ai.request-timeout-seconds:60}") int requestTimeoutSeconds
     ) {
         this.conversationService = conversationService;
+        this.modelCatalog = modelCatalog;
         this.roleGuard = roleGuard;
         this.streamTimeoutMillis = (requestTimeoutSeconds + 10L) * 1000;
     }
 
+    @GetMapping("/models")
+    public List<AssistantModelCatalog.ModelOption> models(Authentication authentication) {
+        roleGuard.requireMemberOrAdmin(authentication, VIEWER_AI_DENIED);
+        return modelCatalog.options();
+    }
+
     @PostMapping
-    public ResponseEntity<AiConversation> create(Authentication authentication) {
+    public ResponseEntity<AiConversation> create(
+        Authentication authentication,
+        @RequestBody(required = false) CreateConversationRequest request
+    ) {
         roleGuard.requireMemberOrAdmin(authentication, VIEWER_AI_DENIED);
         return ResponseEntity.status(HttpStatus.CREATED)
-            .body(conversationService.create(authentication.getName()));
+            .body(conversationService.create(
+                authentication.getName(),
+                request == null ? null : request.model()
+            ));
+    }
+
+    @PatchMapping(value = "/{conversationId}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Object> updateConversation(
+        Authentication authentication,
+        @PathVariable UUID conversationId,
+        @RequestBody(required = false) UpdateConversationRequest request
+    ) {
+        roleGuard.requireMemberOrAdmin(authentication, VIEWER_AI_DENIED);
+        Optional<AiConversation> updated = conversationService.update(
+            authentication.getName(),
+            conversationId,
+            request == null ? null : request.model(),
+            request == null ? null : request.title()
+        );
+        if (updated.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                "success", false,
+                "error", "Conversation not found"
+            ));
+        }
+        return ResponseEntity.ok(updated.get());
     }
 
     @GetMapping
@@ -111,24 +148,6 @@ public class AiConversationController {
         return ResponseEntity.noContent().build();
     }
 
-    @PatchMapping(value = "/{conversationId}", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<Object> rename(
-        Authentication authentication,
-        @PathVariable UUID conversationId,
-        @RequestBody(required = false) RenameConversationRequest request
-    ) {
-        roleGuard.requireMemberOrAdmin(authentication, VIEWER_AI_DENIED);
-        String title = request == null ? null : request.title();
-        Optional<AiConversation> renamed = conversationService.rename(authentication.getName(), conversationId, title);
-        if (renamed.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
-                "success", false,
-                "error", "Conversation not found"
-            ));
-        }
-        return ResponseEntity.ok(renamed.get());
-    }
-
     @DeleteMapping("/{conversationId}")
     public ResponseEntity<Map<String, Object>> delete(
         Authentication authentication,
@@ -147,6 +166,9 @@ public class AiConversationController {
     public record SendMessageRequest(String message) {
     }
 
-    public record RenameConversationRequest(String title) {
+    public record CreateConversationRequest(String model) {
+    }
+
+    public record UpdateConversationRequest(String model, String title) {
     }
 }

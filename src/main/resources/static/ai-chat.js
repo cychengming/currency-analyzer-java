@@ -7,6 +7,8 @@
         conversations: [],
         abortController: null,
         sending: false,
+        model: 'deepseek-flash',
+        modelsLoaded: false,
         historyOpen: false,
         searchQuery: '',
         pendingHeaderDelete: false,
@@ -14,6 +16,12 @@
         editingId: null,
         deletingIds: new Set()
     };
+
+    const FALLBACK_MODELS = [
+        { id: 'deepseek-flash', label: 'DeepSeek Flash' },
+        { id: 'deepseek-pro', label: 'DeepSeek Pro' },
+        { id: 'gemini', label: 'Gemini' }
+    ];
 
     const TOOL_META = {
         get_live_rates: {
@@ -94,6 +102,7 @@
         document.getElementById('aiDeleteConversationButton').addEventListener('click', promptHeaderDelete);
         document.getElementById('aiDeleteCancelButton').addEventListener('click', cancelHeaderDelete);
         document.getElementById('aiDeleteConfirmButton').addEventListener('click', confirmHeaderDelete);
+        document.getElementById('aiModelSelect').addEventListener('change', changeModel);
         document.getElementById('aiChatForm').addEventListener('submit', sendMessage);
         document.getElementById('aiChatStopButton').addEventListener('click', stopResponse);
         document.getElementById('aiStarterGrid').addEventListener('click', handleStarterChipClick);
@@ -181,8 +190,81 @@
     async function openChat() {
         document.getElementById('aiChatPanel').hidden = false;
         document.getElementById('aiChatOpenButton').setAttribute('aria-expanded', 'true');
+        await ensureModels();
         await loadConversations();
         document.getElementById('aiChatInput').focus();
+    }
+
+    function fillModelSelect(models) {
+        const select = document.getElementById('aiModelSelect');
+        if (!select) return;
+        const current = select.value || state.model;
+        select.replaceChildren();
+        models.forEach(model => {
+            const option = document.createElement('option');
+            option.value = model.id;
+            option.textContent = model.label;
+            select.append(option);
+        });
+        syncModelSelect(current);
+    }
+
+    function syncModelSelect(modelId) {
+        const select = document.getElementById('aiModelSelect');
+        const id = modelId || 'deepseek-flash';
+        if (select) {
+            if (![...select.options].some(option => option.value === id)) {
+                const extra = document.createElement('option');
+                extra.value = id;
+                extra.textContent = id;
+                select.append(extra);
+            }
+            select.value = id;
+        }
+        state.model = id;
+    }
+
+    async function ensureModels() {
+        if (state.modelsLoaded) {
+            return;
+        }
+        const response = await authenticatedRequest('/api/ai/conversations/models');
+        if (!response.ok) {
+            fillModelSelect(FALLBACK_MODELS);
+            state.modelsLoaded = true;
+            return;
+        }
+        const models = await response.json();
+        fillModelSelect(Array.isArray(models) && models.length > 0 ? models : FALLBACK_MODELS);
+        state.modelsLoaded = true;
+    }
+
+    async function changeModel(event) {
+        const select = event.target;
+        const next = select.value;
+        const previous = state.model;
+        if (next === previous || state.sending) {
+            return;
+        }
+        if (!state.conversationId) {
+            state.model = next;
+            return;
+        }
+        const response = await authenticatedRequest(
+            `/api/ai/conversations/${encodeURIComponent(state.conversationId)}`,
+            { method: 'PATCH', body: JSON.stringify({ model: next }) }
+        );
+        if (!response.ok) {
+            syncModelSelect(previous);
+            showError(await describeRequestFailure(response, 'Unable to change the model.'));
+            return;
+        }
+        const updated = await response.json();
+        state.model = updated.model || next;
+        state.conversations = state.conversations.map(c =>
+            c.id === state.conversationId ? updated : c
+        );
+        hideError();
     }
 
     function closeChat() {
@@ -216,7 +298,11 @@
         if (state.conversationId) {
             return state.conversationId;
         }
-        const response = await authenticatedRequest('/api/ai/conversations', { method: 'POST' });
+        const model = document.getElementById('aiModelSelect')?.value || state.model || 'deepseek-flash';
+        const response = await authenticatedRequest('/api/ai/conversations', {
+            method: 'POST',
+            body: JSON.stringify({ model })
+        });
         if (!response.ok) {
             throw new Error(await describeRequestFailure(response, 'Unable to create a conversation.'));
         }
@@ -583,6 +669,9 @@
         titleEl.textContent = label;
         titleEl.title = label;
         deleteBtn.hidden = !state.conversationId;
+        if (active && active.model) {
+            syncModelSelect(active.model);
+        }
     }
 
     function syncEmptyState() {
@@ -986,7 +1075,15 @@
     }
 
     function handleSseEvent(tracker, sseEvent) {
-        if (sseEvent.event === 'reasoning_delta') {
+        if (sseEvent.event === 'message_started') {
+            const payload = JSON.parse(sseEvent.data);
+            const active = findConversation(state.conversationId);
+            if (active && payload.title) {
+                active.title = payload.title;
+                syncTopbarState();
+                renderHistoryList();
+            }
+        } else if (sseEvent.event === 'reasoning_delta') {
             const payload = JSON.parse(sseEvent.data);
             tracker.onReasoningDelta(payload.text || '');
         } else if (sseEvent.event === 'tool_started') {
@@ -1613,5 +1710,7 @@
         sendBtn.hidden = state.sending;
         document.getElementById('aiChatStopButton').hidden = !state.sending;
         document.getElementById('aiChatInput').disabled = state.sending;
+        document.getElementById('aiModelSelect').disabled = state.sending;
+        document.getElementById('aiNewConversationButton').disabled = state.sending;
     }
 })();

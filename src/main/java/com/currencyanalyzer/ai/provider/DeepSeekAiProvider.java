@@ -84,7 +84,7 @@ public class DeepSeekAiProvider implements AiProvider {
         boolean thinking
     ) {
         if (apiKey.isBlank()) {
-            throw new AiProviderException("DeepSeek API key is not configured");
+            throw new AiProviderException(AiProviderException.DEEPSEEK_KEY_MISSING);
         }
 
         try {
@@ -166,7 +166,7 @@ public class DeepSeekAiProvider implements AiProvider {
             return Completion.NONE;
         }
         if (apiKey.isBlank()) {
-            throw new AiProviderException("DeepSeek API key is not configured");
+            throw new AiProviderException(AiProviderException.DEEPSEEK_KEY_MISSING);
         }
 
         try {

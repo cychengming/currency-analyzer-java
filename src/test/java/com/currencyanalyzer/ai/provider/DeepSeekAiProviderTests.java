@@ -93,7 +93,7 @@ class DeepSeekAiProviderTests {
             () -> provider.stream(List.of(), ignored -> { }, ignored -> { }, () -> false)
         );
 
-        assertEquals("DeepSeek API key is not configured", exception.getMessage());
+        assertEquals(AiProviderException.DEEPSEEK_KEY_MISSING, exception.getMessage());
     }
 
     @Test

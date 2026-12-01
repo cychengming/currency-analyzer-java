@@ -56,8 +56,7 @@ public class AiConversationService {
     private final AiUsageService usageService;
     private final Clock clock;
     private final AiMetrics metrics;
-    private final String provider;
-    private final String model;
+    private final AssistantModelCatalog modelCatalog;
     private final int maxInputChars;
     private final int maxConcurrentPerUser;
     private final boolean knowledgeEnabled;
@@ -75,7 +74,8 @@ public class AiConversationService {
         SpringAiChatRunner springAiChatRunner,
         KnowledgeRetriever knowledgeRetriever,
         AiUsageService usageService,
-        AiRuntimeSupport runtimeSupport
+        AiRuntimeSupport runtimeSupport,
+        AssistantModelCatalog modelCatalog
     ) {
         this.conversationRepository = conversationRepository;
         this.aiProvider = aiProvider;
@@ -86,8 +86,7 @@ public class AiConversationService {
         this.clock = runtimeSupport.clock();
         this.metrics = runtimeSupport.metrics();
         AiAssistantProperties props = runtimeSupport.properties();
-        this.provider = props.getProvider();
-        this.model = props.getModel();
+        this.modelCatalog = modelCatalog == null ? new AssistantModelCatalog(props) : modelCatalog;
         this.maxInputChars = props.getMaxInputChars();
         this.maxConcurrentPerUser = props.getMaxConcurrentPerUser();
         this.globalConcurrency = new Semaphore(props.getMaxConcurrentGlobal());
@@ -99,7 +98,33 @@ public class AiConversationService {
 
     @Transactional
     public AiConversation create(String username) {
-        return conversationRepository.create(username, provider, model, clock.instant());
+        return create(username, null);
+    }
+
+    @Transactional
+    public AiConversation create(String username, String modelChoice) {
+        AssistantModelCatalog.Resolved resolved = modelCatalog.resolveChoiceOrDefault(modelChoice);
+        return conversationRepository.create(
+            username,
+            resolved.provider(),
+            resolved.choiceId(),
+            clock.instant()
+        );
+    }
+
+    @Transactional
+    public Optional<AiConversation> updateModel(String username, UUID conversationId, String modelChoice) {
+        AssistantModelCatalog.Resolved resolved = modelCatalog.requireChoice(modelChoice);
+        if (!conversationRepository.updateModel(
+            conversationId,
+            username,
+            resolved.provider(),
+            resolved.choiceId(),
+            clock.instant()
+        )) {
+            return Optional.empty();
+        }
+        return conversationRepository.findOwned(conversationId, username);
     }
 
     @Transactional(readOnly = true)
@@ -108,6 +133,29 @@ public class AiConversationService {
             throw new IllegalArgumentException("limit must be between 1 and 100");
         }
         return conversationRepository.findByUsername(username, limit);
+    }
+
+    @Transactional
+    public Optional<AiConversation> update(
+        String username,
+        UUID conversationId,
+        String modelChoice,
+        String rawTitle
+    ) {
+        if (modelChoice == null && rawTitle == null) {
+            throw new IllegalArgumentException("At least one of model or title must be provided");
+        }
+        Optional<AiConversation> updated = Optional.empty();
+        if (modelChoice != null) {
+            updated = updateModel(username, conversationId, modelChoice);
+            if (updated.isEmpty()) {
+                return Optional.empty();
+            }
+        }
+        if (rawTitle != null) {
+            updated = rename(username, conversationId, rawTitle);
+        }
+        return updated;
     }
 
     @Transactional
@@ -168,8 +216,9 @@ public class AiConversationService {
             emitter.onCompletion(() -> finishResponse(conversationId, activeResponse));
             emitter.onTimeout(() -> cancelActiveResponse(conversationId, activeResponse));
             emitter.onError(exception -> cancelActiveResponse(conversationId, activeResponse));
+            AssistantModelCatalog.Resolved resolved = resolveConversationModel(conversationId);
             activeResponse.future = executor.submit(() ->
-                generateResponse(conversationId, activeResponse, userMessage.id())
+                generateResponse(conversationId, activeResponse, userMessage.id(), resolved)
             );
             return true;
         } catch (RuntimeException exception) {
@@ -235,15 +284,22 @@ public class AiConversationService {
         executor.shutdownNow();
     }
 
-    private void generateResponse(UUID conversationId, ActiveResponse activeResponse, UUID userMessageId) {
-        TurnState turn = new TurnState(activeResponse, System.nanoTime());
+    private void generateResponse(
+        UUID conversationId,
+        ActiveResponse activeResponse,
+        UUID userMessageId,
+        AssistantModelCatalog.Resolved resolved
+    ) {
+        TurnState turn = new TurnState(activeResponse, System.nanoTime(), resolved.apiModel());
         String outcome = "error";
         ToolUserContext.bind(activeResponse.username);
         try {
+            String title = conversationRepository.findTitle(conversationId);
             sendEvent(activeResponse.emitter, "message_started", Map.of(
-                "user_message_id", userMessageId.toString()
+                "user_message_id", userMessageId.toString(),
+                "title", title == null || title.isBlank() ? "New conversation" : title
             ));
-            executeModelTurn(conversationId, turn);
+            executeModelTurn(conversationId, turn, resolved);
             outcome = persistCompletedTurn(conversationId, turn);
         } catch (RuntimeException exception) {
             outcome = handleTurnFailure(conversationId, activeResponse, exception);
@@ -252,12 +308,25 @@ public class AiConversationService {
         }
     }
 
-    private void executeModelTurn(UUID conversationId, TurnState turn) {
+    private AssistantModelCatalog.Resolved resolveConversationModel(UUID conversationId) {
+        return conversationRepository.findBinding(conversationId)
+            .map(binding -> modelCatalog.resolveStored(binding.provider(), binding.model()))
+            .orElseGet(modelCatalog::defaultChoice);
+    }
+
+    private void executeModelTurn(
+        UUID conversationId,
+        TurnState turn,
+        AssistantModelCatalog.Resolved resolved
+    ) {
         List<AiConversationRepository.AiProviderMessage> history =
             conversationRepository.findRecentMessages(conversationId);
         String referenceContext = referenceContext(history);
+        if (resolved.gemini() && !springAiChatRunner.available()) {
+            throw new AiProviderException(resolved.missingKeyMessage());
+        }
         if (springAiChatRunner.available()) {
-            answerWithSpringAi(history, referenceContext, turn);
+            answerWithSpringAi(history, referenceContext, turn, resolved.apiModel());
             return;
         }
         List<Turn> prompt = promptWithContext(history, referenceContext);
@@ -342,7 +411,7 @@ public class AiConversationService {
             usageService.record(
                 activeResponse.username,
                 conversationId,
-                model,
+                turn.modelName,
                 turn.usage.inputTokens,
                 turn.usage.outputTokens,
                 turn.usage.requests
@@ -350,7 +419,7 @@ public class AiConversationService {
         } catch (RuntimeException exception) {
             log.warn("Unable to record AI usage for conversation {}", conversationId);
         }
-        metrics.recordTurn(model, outcome, System.nanoTime() - turn.startedAtNanos);
+        metrics.recordTurn(turn.modelName, outcome, System.nanoTime() - turn.startedAtNanos);
         finishResponse(conversationId, activeResponse);
         activeResponse.emitter.complete();
     }
@@ -385,7 +454,8 @@ public class AiConversationService {
     private void answerWithSpringAi(
         List<AiConversationRepository.AiProviderMessage> history,
         String referenceContext,
-        TurnState turn
+        TurnState turn,
+        String apiModel
     ) {
         List<SpringAiChatRunner.PriorMessage> prior = priorWithContext(history, referenceContext);
         springAiChatRunner.answer(
@@ -429,7 +499,8 @@ public class AiConversationService {
                     recordToolCompletion(turn, name, argumentsJson, result, durationMs);
                 }
             },
-            turn.active.cancelled::get
+            turn.active.cancelled::get,
+            apiModel
         );
     }
 
@@ -580,7 +651,7 @@ public class AiConversationService {
 
     private void recordFirstTokenIfNeeded(TurnState turn) {
         if (turn.firstTokenRecorded.compareAndSet(false, true)) {
-            metrics.recordFirstToken(model, System.nanoTime() - turn.startedAtNanos);
+            metrics.recordFirstToken(turn.modelName, System.nanoTime() - turn.startedAtNanos);
         }
     }
 
@@ -705,12 +776,16 @@ public class AiConversationService {
         private final UsageLedger usage = new UsageLedger();
         private final AtomicBoolean firstTokenRecorded = new AtomicBoolean();
         private final AtomicReference<String> providerResponseId = new AtomicReference<>();
+        private final String modelName;
         private int toolStepSeq;
         private int currentToolStep;
 
-        private TurnState(ActiveResponse active, long startedAtNanos) {
+        private TurnState(ActiveResponse active, long startedAtNanos, String modelName) {
             this.active = active;
             this.startedAtNanos = startedAtNanos;
+            this.modelName = modelName == null || modelName.isBlank()
+                ? AssistantModelCatalog.DEEPSEEK_FLASH
+                : modelName;
         }
 
         private int nextToolStep() {

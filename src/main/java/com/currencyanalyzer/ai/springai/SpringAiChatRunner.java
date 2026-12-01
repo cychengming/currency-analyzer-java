@@ -128,9 +128,20 @@ public class SpringAiChatRunner {
         StreamListener listener,
         BooleanSupplier cancelled
     ) {
+        answer(system, history, listener, cancelled, null);
+    }
+
+    public void answer(
+        String system,
+        List<PriorMessage> history,
+        StreamListener listener,
+        BooleanSupplier cancelled,
+        String requestedModel
+    ) {
+        String activeModel = requestedModel == null || requestedModel.isBlank() ? model : requestedModel.trim();
         ChatModel chatModel = chatModels.getIfAvailable();
         if (chatModel == null) {
-            throw new AiProviderException("DeepSeek API key is not configured");
+            throw new AiProviderException(missingKeyMessage(activeModel));
         }
         List<Message> messages = new ArrayList<>();
         messages.add(new SystemMessage(system == null ? "" : system));
@@ -143,15 +154,26 @@ public class SpringAiChatRunner {
         Round lastRound = null;
         for (int round = 0; round < MAX_TOOL_ROUNDS && !cancelled.getAsBoolean(); round++) {
             boolean forceAnswer = usedTools && round == MAX_TOOL_ROUNDS - 1;
-            lastRound = streamRound(chatModel, messages, !forceAnswer, true, counting, cancelled);
+            lastRound = streamRound(chatModel, messages, !forceAnswer, true, counting, cancelled, activeModel);
             if (!lastRound.calledTool()) {
                 break;
             }
             usedTools = true;
         }
         if (lastRound != null && !cancelled.getAsBoolean() && needsAnotherPass(textCount, lastRound)) {
-            finishIncompleteAnswer(chatModel, messages, lastRound, counting, cancelled, textCount);
+            finishIncompleteAnswer(chatModel, messages, lastRound, counting, cancelled, textCount, activeModel);
         }
+    }
+
+    private static String missingKeyMessage(String activeModel) {
+        if (activeModel != null && activeModel.startsWith("gemini")) {
+            return AiProviderException.GEMINI_KEY_MISSING;
+        }
+        return AiProviderException.DEEPSEEK_KEY_MISSING;
+    }
+
+    private static String providerName(String activeModel) {
+        return activeModel != null && activeModel.startsWith("gemini") ? "Gemini" : "DeepSeek";
     }
 
     private static boolean needsAnotherPass(TextCount textCount, Round lastRound) {
@@ -168,12 +190,15 @@ public class SpringAiChatRunner {
         Round previous,
         StreamListener listener,
         BooleanSupplier cancelled,
-        TextCount textCount
+        TextCount textCount,
+        String activeModel
     ) {
         boolean clipped = textCount.chars > 0;
+        String provider = providerName(activeModel);
         if (clipped) {
             log.warn(
-                "DeepSeek cut the answer off at the output limit (finish_reason={}, answer_chars={}). Continuing with thinking disabled.",
+                "{} cut the answer off at the output limit (finish_reason={}, answer_chars={}). Continuing with thinking disabled.",
+                provider,
                 shown(previous.finishReason()),
                 previous.answer().length()
             );
@@ -183,16 +208,18 @@ public class SpringAiChatRunner {
             messages.add(new UserMessage(CONTINUE_NUDGE));
         } else {
             log.warn(
-                "DeepSeek returned no answer text (finish_reason={}, reasoning_chars={}). Retrying with thinking disabled.",
+                "{} returned no answer text (finish_reason={}, reasoning_chars={}). Retrying with thinking disabled.",
+                provider,
                 shown(previous.finishReason()),
                 previous.reasoning().length()
             );
             messages.add(new UserMessage(ANSWER_NUDGE));
         }
-        Round retry = streamRound(chatModel, messages, false, false, listener, cancelled);
+        Round retry = streamRound(chatModel, messages, false, false, listener, cancelled, activeModel);
         if (!cancelled.getAsBoolean() && (textCount.chars == 0 || lengthLimited(retry.finishReason()))) {
             log.warn(
-                "DeepSeek continuation still did not finish the answer (finish_reason={}, answer_chars={})",
+                "{} continuation still did not finish the answer (finish_reason={}, answer_chars={})",
+                provider,
                 shown(retry.finishReason()),
                 textCount.chars
             );
@@ -205,9 +232,10 @@ public class SpringAiChatRunner {
         boolean includeTools,
         boolean thinking,
         StreamListener listener,
-        BooleanSupplier cancelled
+        BooleanSupplier cancelled,
+        String activeModel
     ) {
-        DeepSeekChatOptions options = options(includeTools, thinking);
+        DeepSeekChatOptions options = options(includeTools, thinking, activeModel);
         Prompt prompt = new Prompt(messages, options);
         StringBuilder rawText = new StringBuilder();
         StringBuilder visibleText = new StringBuilder();
@@ -246,7 +274,7 @@ public class SpringAiChatRunner {
             if (exception instanceof AiProviderException providerException) {
                 throw providerException;
             }
-            throw new AiProviderException("Unable to communicate with DeepSeek", exception);
+            throw new AiProviderException("Unable to communicate with " + providerName(activeModel), exception);
         }
         streamFilter.finish(clean -> emitVisible(clean, visibleText, listener));
         listener.onUsage(usage[0], usage[1]);
@@ -260,7 +288,7 @@ public class SpringAiChatRunner {
         if (calls.isEmpty() && DsmlToolCallSanitizer.containsDsml(rawText.toString())) {
             calls = DsmlToolCallSanitizer.extractToolCalls(rawText.toString(), registeredToolNames());
             if (!calls.isEmpty()) {
-                aiMetrics.recordDsmlRecovery(model, calls.size());
+                aiMetrics.recordDsmlRecovery(activeModel, calls.size());
                 log.warn("Recovered {} tool call(s) from leaked DeepSeek DSML text output.", calls.size());
             }
         }
@@ -373,9 +401,9 @@ public class SpringAiChatRunner {
         }
     }
 
-    private DeepSeekChatOptions options(boolean includeTools, boolean thinking) {
+    private DeepSeekChatOptions options(boolean includeTools, boolean thinking, String activeModel) {
         DeepSeekChatOptions.Builder builder = DeepSeekChatOptions.builder()
-            .model(model)
+            .model(activeModel)
             .maxTokens(maxOutputTokens)
             .toolCallbacks(toolCallbacks())
             .toolChoice(includeTools ? "auto" : "none");

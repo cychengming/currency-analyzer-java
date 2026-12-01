@@ -40,12 +40,12 @@ public class AiConversationRepository {
                 """,
             id, username, provider, model, createdAt, createdAt
         );
-        return new AiConversation(id, null, now, now);
+        return new AiConversation(id, null, now, now, provider, model);
     }
 
     public List<AiConversation> findByUsername(String username, int limit) {
         return jdbcTemplate.query("""
-                SELECT id, title, created_at, updated_at
+                SELECT id, title, provider, model, created_at, updated_at
                 FROM ai_conversations
                 WHERE username = ? AND deleted_at IS NULL
                 ORDER BY updated_at DESC, id
@@ -54,6 +54,58 @@ public class AiConversationRepository {
             (resultSet, rowNumber) -> mapConversation(resultSet),
             username, limit
         );
+    }
+
+    public Optional<AiConversation> findOwned(UUID id, String username) {
+        List<AiConversation> rows = jdbcTemplate.query("""
+                SELECT id, title, provider, model, created_at, updated_at
+                FROM ai_conversations
+                WHERE id = ? AND username = ? AND deleted_at IS NULL
+                """,
+            (resultSet, rowNumber) -> mapConversation(resultSet),
+            id, username
+        );
+        return rows.stream().findFirst();
+    }
+
+    public boolean updateModel(UUID id, String username, String provider, String model, Instant now) {
+        int updated = jdbcTemplate.update("""
+                UPDATE ai_conversations
+                SET provider = ?, model = ?, updated_at = ?
+                WHERE id = ? AND username = ? AND deleted_at IS NULL
+                """,
+            provider,
+            model,
+            OffsetDateTime.ofInstant(now, ZoneOffset.UTC),
+            id,
+            username
+        );
+        return updated > 0;
+    }
+
+    public Optional<ConversationBinding> findBinding(UUID id) {
+        List<ConversationBinding> rows = jdbcTemplate.query("""
+                SELECT provider, model
+                FROM ai_conversations
+                WHERE id = ? AND deleted_at IS NULL
+                """,
+            (resultSet, rowNumber) -> new ConversationBinding(
+                resultSet.getString("provider"),
+                resultSet.getString("model")
+            ),
+            id
+        );
+        return rows.stream().findFirst();
+    }
+
+    public String findTitle(UUID id) {
+        List<String> titles = jdbcTemplate.query("""
+                SELECT title FROM ai_conversations WHERE id = ? AND deleted_at IS NULL
+                """,
+            (resultSet, rowNumber) -> resultSet.getString("title"),
+            id
+        );
+        return titles.isEmpty() ? null : titles.getFirst();
     }
 
     public boolean deleteByIdAndUsername(UUID id, String username) {
@@ -77,15 +129,7 @@ public class AiConversationRepository {
         if (updated == 0) {
             return Optional.empty();
         }
-        List<AiConversation> found = jdbcTemplate.query("""
-                SELECT id, title, created_at, updated_at
-                FROM ai_conversations
-                WHERE id = ? AND username = ? AND deleted_at IS NULL
-                """,
-            (resultSet, rowNumber) -> mapConversation(resultSet),
-            id, username
-        );
-        return found.isEmpty() ? Optional.empty() : Optional.of(found.getFirst());
+        return findOwned(id, username);
     }
 
     public boolean existsByIdAndUsername(UUID id, String username) {
@@ -109,7 +153,7 @@ public class AiConversationRepository {
         );
         jdbcTemplate.update("""
                 UPDATE ai_conversations
-                SET title = COALESCE(title, ?), updated_at = ?
+                SET title = COALESCE(NULLIF(TRIM(title), ''), ?), updated_at = ?
                 WHERE id = ?
                 """,
             titleFrom(content), createdAt, conversationId
@@ -293,8 +337,7 @@ public class AiConversationRepository {
     }
 
     private static String titleFrom(String content) {
-        String title = content.replaceAll("\\s+", " ").trim();
-        return title.length() <= 255 ? title : title.substring(0, 252) + "...";
+        return ChatTitleSummarizer.summarize(content);
     }
 
     private static AiConversation mapConversation(ResultSet resultSet) throws SQLException {
@@ -302,7 +345,9 @@ public class AiConversationRepository {
             resultSet.getObject("id", UUID.class),
             resultSet.getString("title"),
             resultSet.getObject("created_at", OffsetDateTime.class).toInstant(),
-            resultSet.getObject("updated_at", OffsetDateTime.class).toInstant()
+            resultSet.getObject("updated_at", OffsetDateTime.class).toInstant(),
+            resultSet.getString("provider"),
+            resultSet.getString("model")
         );
     }
 
@@ -319,5 +364,8 @@ public class AiConversationRepository {
     }
 
     public record AiProviderMessage(String role, String content, String reasoning) {
+    }
+
+    public record ConversationBinding(String provider, String model) {
     }
 }
