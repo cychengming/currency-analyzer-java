@@ -1,10 +1,20 @@
 (() => {
+    const CONVERSATION_LIMIT = 50;
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+
     const state = {
         conversationId: null,
+        conversations: [],
         abortController: null,
         sending: false,
         model: 'deepseek-flash',
-        modelsLoaded: false
+        modelsLoaded: false,
+        historyOpen: false,
+        searchQuery: '',
+        pendingHeaderDelete: false,
+        confirmDeleteId: null,
+        editingId: null,
+        deletingIds: new Set()
     };
 
     const FALLBACK_MODELS = [
@@ -79,22 +89,34 @@
 
         const openButton = document.getElementById('aiChatOpenButton');
         const panel = document.getElementById('aiChatPanel');
+        const input = document.getElementById('aiChatInput');
         openButton.hidden = false;
         openButton.addEventListener('click', openChat);
         document.getElementById('aiChatCloseButton').addEventListener('click', closeChat);
-        document.getElementById('aiNewConversationButton').addEventListener('click', createConversation);
-        document.getElementById('aiConversationSelect').addEventListener('change', selectConversation);
+        document.getElementById('aiNewConversationButton').addEventListener('click', () => startNewChat({ focusInput: true }));
+        document.getElementById('aiHistoryToggleButton').addEventListener('click', toggleHistoryDrawer);
+        document.getElementById('aiHistoryBackdrop').addEventListener('click', () => setHistoryOpen(false));
+        document.getElementById('aiHistoryCloseButton').addEventListener('click', () => setHistoryOpen(false));
+        document.getElementById('aiHistoryNewButton').addEventListener('click', () => startNewChat({ focusInput: true }));
+        document.getElementById('aiHistorySearchInput').addEventListener('input', handleHistorySearch);
+        document.getElementById('aiDeleteConversationButton').addEventListener('click', promptHeaderDelete);
+        document.getElementById('aiDeleteCancelButton').addEventListener('click', cancelHeaderDelete);
+        document.getElementById('aiDeleteConfirmButton').addEventListener('click', confirmHeaderDelete);
         document.getElementById('aiModelSelect').addEventListener('change', changeModel);
         document.getElementById('aiChatForm').addEventListener('submit', sendMessage);
         document.getElementById('aiChatStopButton').addEventListener('click', stopResponse);
+        document.getElementById('aiStarterGrid').addEventListener('click', handleStarterChipClick);
+        input.addEventListener('keydown', handleComposerKeydown);
+        input.addEventListener('input', autoResizeComposer);
+        panel.addEventListener('keydown', handlePanelKeydown);
         installPanelResize(panel);
         panel.hidden = true;
 
         window.openAiChatWithPrompt = async function openAiChatWithPrompt(promptText) {
             await openChat();
-            const input = document.getElementById('aiChatInput');
             if (input && typeof promptText === 'string' && promptText.trim()) {
                 input.value = promptText.trim();
+                autoResizeComposer();
                 input.focus();
             }
         };
@@ -173,13 +195,9 @@
         document.getElementById('aiChatInput').focus();
     }
 
-    function displayTitle(title) {
-        const trimmed = typeof title === 'string' ? title.trim() : '';
-        return trimmed || 'New conversation';
-    }
-
     function fillModelSelect(models) {
         const select = document.getElementById('aiModelSelect');
+        if (!select) return;
         const current = select.value || state.model;
         select.replaceChildren();
         models.forEach(model => {
@@ -194,34 +212,16 @@
     function syncModelSelect(modelId) {
         const select = document.getElementById('aiModelSelect');
         const id = modelId || 'deepseek-flash';
-        if (![...select.options].some(option => option.value === id)) {
-            const extra = document.createElement('option');
-            extra.value = id;
-            extra.textContent = id;
-            select.append(extra);
+        if (select) {
+            if (![...select.options].some(option => option.value === id)) {
+                const extra = document.createElement('option');
+                extra.value = id;
+                extra.textContent = id;
+                select.append(extra);
+            }
+            select.value = id;
         }
-        select.value = id;
         state.model = id;
-    }
-
-    function applySelectedConversation() {
-        const select = document.getElementById('aiConversationSelect');
-        const option = select.selectedOptions[0];
-        syncModelSelect(option ? option.dataset.model : state.model);
-    }
-
-    function appendConversationOption(select, conversation, prepend) {
-        const option = document.createElement('option');
-        option.value = conversation.id;
-        option.dataset.model = conversation.model || 'deepseek-flash';
-        option.textContent = displayTitle(conversation.title);
-        option.title = option.textContent;
-        if (prepend) {
-            select.prepend(option);
-        } else {
-            select.append(option);
-        }
-        return option;
     }
 
     async function ensureModels() {
@@ -243,7 +243,11 @@
         const select = event.target;
         const next = select.value;
         const previous = state.model;
-        if (!state.conversationId || next === previous || state.sending) {
+        if (next === previous || state.sending) {
+            return;
+        }
+        if (!state.conversationId) {
+            state.model = next;
             return;
         }
         const response = await authenticatedRequest(
@@ -255,76 +259,116 @@
             showError(await describeRequestFailure(response, 'Unable to change the model.'));
             return;
         }
-        state.model = next;
-        const conversation = document.getElementById('aiConversationSelect').selectedOptions[0];
-        if (conversation) {
-            conversation.dataset.model = next;
-        }
+        const updated = await response.json();
+        state.model = updated.model || next;
+        state.conversations = state.conversations.map(c =>
+            c.id === state.conversationId ? updated : c
+        );
         hideError();
     }
 
     function closeChat() {
+        setHistoryOpen(false);
+        cancelHeaderDelete();
         document.getElementById('aiChatPanel').hidden = true;
         document.getElementById('aiChatOpenButton').setAttribute('aria-expanded', 'false');
     }
 
     async function loadConversations() {
-        const response = await authenticatedRequest('/api/ai/conversations');
+        const response = await authenticatedRequest(`/api/ai/conversations?limit=${CONVERSATION_LIMIT}`);
         if (!response.ok) {
             showError(await describeRequestFailure(response, 'Unable to load conversations.'));
             return;
         }
-        const conversations = await response.json();
-        const select = document.getElementById('aiConversationSelect');
-        select.replaceChildren();
-        conversations.forEach(conversation => appendConversationOption(select, conversation, false));
-        if (conversations.length > 0) {
-            state.conversationId = conversations[0].id;
-            select.value = state.conversationId;
-            applySelectedConversation();
-            await loadMessages();
-        } else {
-            await createConversation();
+        state.conversations = await response.json();
+        hideError();
+        if (state.conversations.length === 0) {
+            startNewChat({ focusInput: false });
+            renderHistoryList();
+            return;
         }
+        const existing = state.conversations.find(c => c.id === state.conversationId);
+        state.conversationId = existing ? existing.id : state.conversations[0].id;
+        syncTopbarState();
+        renderHistoryList();
+        await loadMessages();
     }
 
-    async function createConversation() {
-        const model = document.getElementById('aiModelSelect').value || state.model || 'deepseek-flash';
+    async function ensureActiveConversation() {
+        if (state.conversationId) {
+            return state.conversationId;
+        }
+        const model = document.getElementById('aiModelSelect')?.value || state.model || 'deepseek-flash';
         const response = await authenticatedRequest('/api/ai/conversations', {
             method: 'POST',
             body: JSON.stringify({ model })
         });
         if (!response.ok) {
-            showError(await describeRequestFailure(response, 'Unable to create a conversation.'));
-            return;
+            throw new Error(await describeRequestFailure(response, 'Unable to create a conversation.'));
         }
         const conversation = await response.json();
         state.conversationId = conversation.id;
-        const select = document.getElementById('aiConversationSelect');
-        appendConversationOption(select, {
-            id: conversation.id,
-            title: conversation.title,
-            model: conversation.model || model
-        }, true);
-        select.value = conversation.id;
-        applySelectedConversation();
-        document.getElementById('aiChatMessages').replaceChildren();
-        hideError();
+        state.conversations = [conversation, ...state.conversations.filter(c => c.id !== conversation.id)];
+        syncTopbarState();
+        renderHistoryList();
+        return conversation.id;
     }
 
-    async function selectConversation(event) {
-        state.conversationId = event.target.value;
-        applySelectedConversation();
+    async function startNewChat({ focusInput = true, closeHistory = true } = {}) {
+        if (state.sending && state.conversationId) {
+            await stopResponse();
+        }
+        state.conversationId = null;
+        state.pendingHeaderDelete = false;
+        state.confirmDeleteId = null;
+        state.editingId = null;
+        if (closeHistory) {
+            setHistoryOpen(false);
+        }
+        document.getElementById('aiDeleteConfirmBar').hidden = true;
+        document.getElementById('aiChatMessages').replaceChildren();
+        hideError();
+        syncTopbarState();
+        syncEmptyState();
+        renderHistoryList();
+        if (focusInput) {
+            document.getElementById('aiChatInput').focus();
+        }
+    }
+
+    async function selectConversation(conversationId) {
+        if (!conversationId) return;
+        if (state.sending && state.conversationId && state.conversationId !== conversationId) {
+            await stopResponse();
+        }
+        state.conversationId = conversationId;
+        state.pendingHeaderDelete = false;
+        state.confirmDeleteId = null;
+        state.editingId = null;
+        document.getElementById('aiDeleteConfirmBar').hidden = true;
+        setHistoryOpen(false);
+        hideError();
+        syncTopbarState();
+        renderHistoryList();
         await loadMessages();
+        document.getElementById('aiChatInput').focus();
     }
 
     async function loadMessages() {
-        if (!state.conversationId) return;
+        if (!state.conversationId) {
+            document.getElementById('aiChatMessages').replaceChildren();
+            syncEmptyState();
+            return;
+        }
+        const requestedId = state.conversationId;
         const response = await authenticatedRequest(
-            `/api/ai/conversations/${encodeURIComponent(state.conversationId)}/messages`
+            `/api/ai/conversations/${encodeURIComponent(requestedId)}/messages`
         );
+        if (state.conversationId !== requestedId) {
+            return;
+        }
         if (!response.ok) {
-            showError('Unable to load messages.');
+            showError(await describeRequestFailure(response, 'Unable to load messages.'));
             return;
         }
         const messages = await response.json();
@@ -336,18 +380,39 @@
             message.reasoning,
             message.tool_calls
         ));
+        syncEmptyState();
         scrollMessagesToBottom();
     }
 
     async function sendMessage(event) {
         event.preventDefault();
-        if (state.sending || !state.conversationId) return;
+        if (state.sending) return;
         const input = document.getElementById('aiChatInput');
         const message = input.value.trim();
         if (!message) return;
 
-        input.value = '';
+        setHistoryOpen(false);
+        cancelHeaderDelete();
         hideError();
+
+        let targetConversationId;
+        try {
+            targetConversationId = await ensureActiveConversation();
+        } catch (error) {
+            showError(error.message || 'Unable to start a conversation.');
+            return;
+        }
+
+        input.value = '';
+        autoResizeComposer();
+        document.getElementById('aiChatEmpty').hidden = true;
+        const activeConv = findConversation(targetConversationId);
+        if (activeConv && !activeConv.title) {
+            const preview = message.replaceAll(/\s+/g, ' ').trim();
+            activeConv.title = preview.length <= 60 ? preview : `${preview.slice(0, 57)}...`;
+            syncTopbarState();
+            renderHistoryList();
+        }
         appendMessage('user', message);
 
         const tracker = createLiveTurnTracker(appendMessage('assistant', '', '', [], true));
@@ -357,7 +422,7 @@
 
         try {
             const response = await authenticatedRequest(
-                `/api/ai/conversations/${encodeURIComponent(state.conversationId)}/messages`,
+                `/api/ai/conversations/${encodeURIComponent(targetConversationId)}/messages`,
                 {
                     method: 'POST',
                     headers: { Accept: 'text/event-stream' },
@@ -370,18 +435,493 @@
                 throw new Error(error.error || `Request failed (${response.status})`);
             }
             await readEventStream(response.body, sseEvent => {
-                handleSseEvent(tracker, sseEvent);
+                if (state.conversationId === targetConversationId) {
+                    handleSseEvent(tracker, sseEvent);
+                }
             });
         } catch (error) {
             tracker.onError();
-            if (error.name !== 'AbortError') showError(error.message || 'Unable to send message.');
+            if (error.name !== 'AbortError' && state.conversationId === targetConversationId) {
+                showError(error.message || 'Unable to send message.');
+            }
         } finally {
             tracker.finish();
             state.sending = false;
             state.abortController = null;
             updateSendingControls();
-            await refreshConversationTitles();
+            if (state.conversationId === targetConversationId && !state.deletingIds.has(targetConversationId)) {
+                await refreshConversationTitles();
+            }
         }
+    }
+
+    function toggleHistoryDrawer() {
+        setHistoryOpen(!state.historyOpen);
+    }
+
+    function setHistoryOpen(open) {
+        state.historyOpen = Boolean(open);
+        const drawer = document.getElementById('aiHistoryDrawer');
+        const backdrop = document.getElementById('aiHistoryBackdrop');
+        const trigger = document.getElementById('aiHistoryToggleButton');
+        drawer.hidden = !state.historyOpen;
+        backdrop.hidden = !state.historyOpen;
+        trigger.setAttribute('aria-expanded', String(state.historyOpen));
+        if (state.historyOpen) {
+            cancelHeaderDelete();
+            renderHistoryList();
+            const searchInput = document.getElementById('aiHistorySearchInput');
+            if (searchInput) {
+                searchInput.focus();
+            }
+        } else {
+            state.confirmDeleteId = null;
+            state.editingId = null;
+        }
+    }
+
+    function handleHistorySearch(event) {
+        state.searchQuery = event.target.value || '';
+        renderHistoryList();
+    }
+
+    function promptHeaderDelete() {
+        if (!state.conversationId) return;
+        setHistoryOpen(false);
+        state.pendingHeaderDelete = true;
+        const active = findConversation(state.conversationId);
+        const title = conversationLabel(active);
+        const shortTitle = title.length > 42 ? `${title.slice(0, 39)}...` : title;
+        document.getElementById('aiDeleteConfirmText').textContent = `Delete "${shortTitle}"?`;
+        document.getElementById('aiDeleteConfirmBar').hidden = false;
+        document.getElementById('aiDeleteConfirmButton').focus();
+    }
+
+    function cancelHeaderDelete() {
+        state.pendingHeaderDelete = false;
+        const bar = document.getElementById('aiDeleteConfirmBar');
+        if (bar) {
+            bar.hidden = true;
+        }
+    }
+
+    async function confirmHeaderDelete() {
+        if (!state.conversationId) {
+            cancelHeaderDelete();
+            return;
+        }
+        await deleteConversation(state.conversationId, { keepHistoryOpen: false });
+    }
+
+    async function deleteConversation(conversationId, { keepHistoryOpen = false } = {}) {
+        if (!conversationId || state.deletingIds.has(conversationId)) return;
+        state.deletingIds.add(conversationId);
+        const isActive = state.conversationId === conversationId;
+        const deleteConfirmBtn = document.getElementById('aiDeleteConfirmButton');
+        if (deleteConfirmBtn && isActive && state.pendingHeaderDelete) {
+            deleteConfirmBtn.disabled = true;
+        }
+
+        try {
+            if (isActive && state.sending) {
+                state.abortController?.abort();
+            }
+            const response = await authenticatedRequest(
+                `/api/ai/conversations/${encodeURIComponent(conversationId)}`,
+                { method: 'DELETE' }
+            );
+            if (!response.ok && response.status !== 404) {
+                showError(await describeRequestFailure(response, 'Unable to delete conversation.'));
+                return;
+            }
+            state.conversations = state.conversations.filter(c => c.id !== conversationId);
+            if (state.confirmDeleteId === conversationId) {
+                state.confirmDeleteId = null;
+            }
+            if (state.editingId === conversationId) {
+                state.editingId = null;
+            }
+            cancelHeaderDelete();
+            if (isActive) {
+                state.conversationId = null;
+                document.getElementById('aiChatMessages').replaceChildren();
+                syncTopbarState();
+                syncEmptyState();
+                if (!keepHistoryOpen) {
+                    setHistoryOpen(false);
+                    document.getElementById('aiChatInput').focus();
+                }
+            }
+            renderHistoryList();
+            if (typeof showToast === 'function') {
+                showToast('Conversation deleted', 'success');
+            }
+        } catch (error) {
+            showError(error.message || 'Unable to delete conversation.');
+        } finally {
+            state.deletingIds.delete(conversationId);
+            if (deleteConfirmBtn) {
+                deleteConfirmBtn.disabled = false;
+            }
+        }
+    }
+
+    async function renameConversation(conversationId, rawTitle) {
+        const trimmed = String(rawTitle || '').replaceAll(/\s+/g, ' ').trim();
+        if (!trimmed) {
+            state.editingId = null;
+            renderHistoryList();
+            return;
+        }
+        const response = await authenticatedRequest(
+            `/api/ai/conversations/${encodeURIComponent(conversationId)}`,
+            {
+                method: 'PATCH',
+                body: JSON.stringify({ title: trimmed })
+            }
+        );
+        if (!response.ok) {
+            showError(await describeRequestFailure(response, 'Unable to rename conversation.'));
+            return;
+        }
+        const updated = await response.json();
+        state.conversations = state.conversations.map(c =>
+            c.id === conversationId ? updated : c
+        );
+        state.editingId = null;
+        hideError();
+        syncTopbarState();
+        renderHistoryList();
+        if (typeof showToast === 'function') {
+            showToast('Conversation renamed', 'success');
+        }
+    }
+
+    function handleStarterChipClick(event) {
+        const chip = event.target.closest('.ai-starter-chip');
+        if (!chip || state.sending) return;
+        const prompt = chip.dataset.prompt;
+        if (!prompt) return;
+        const input = document.getElementById('aiChatInput');
+        input.value = prompt;
+        autoResizeComposer();
+        document.getElementById('aiChatForm').requestSubmit();
+    }
+
+    function handleComposerKeydown(event) {
+        if (event.key !== 'Enter' || event.shiftKey || event.isComposing) {
+            return;
+        }
+        event.preventDefault();
+        if (!state.sending && event.target.value.trim()) {
+            document.getElementById('aiChatForm').requestSubmit();
+        }
+    }
+
+    function autoResizeComposer() {
+        const input = document.getElementById('aiChatInput');
+        if (!input) return;
+        input.style.height = 'auto';
+        input.style.height = `${Math.min(160, Math.max(46, input.scrollHeight))}px`;
+    }
+
+    function handlePanelKeydown(event) {
+        if (event.key !== 'Escape') return;
+        if (state.editingId) {
+            state.editingId = null;
+            renderHistoryList();
+            event.stopPropagation();
+            return;
+        }
+        if (state.confirmDeleteId) {
+            state.confirmDeleteId = null;
+            renderHistoryList();
+            event.stopPropagation();
+            return;
+        }
+        if (state.pendingHeaderDelete) {
+            cancelHeaderDelete();
+            event.stopPropagation();
+            return;
+        }
+        if (state.historyOpen) {
+            setHistoryOpen(false);
+            document.getElementById('aiHistoryToggleButton').focus();
+            event.stopPropagation();
+        }
+    }
+
+    function findConversation(conversationId) {
+        return state.conversations.find(c => c.id === conversationId) || null;
+    }
+
+    function conversationLabel(conversation) {
+        if (!conversation) return 'New chat';
+        const title = (conversation.title || '').trim();
+        return title || 'New chat';
+    }
+
+    function syncTopbarState() {
+        const active = findConversation(state.conversationId);
+        const titleEl = document.getElementById('aiActiveConversationTitle');
+        const deleteBtn = document.getElementById('aiDeleteConversationButton');
+        const label = active ? conversationLabel(active) : 'New chat';
+        titleEl.textContent = label;
+        titleEl.title = label;
+        deleteBtn.hidden = !state.conversationId;
+        if (active && active.model) {
+            syncModelSelect(active.model);
+        }
+    }
+
+    function syncEmptyState() {
+        const messagesEl = document.getElementById('aiChatMessages');
+        const emptyEl = document.getElementById('aiChatEmpty');
+        emptyEl.hidden = messagesEl.childElementCount > 0;
+    }
+
+    function renderHistoryList() {
+        const listEl = document.getElementById('aiHistoryList');
+        const countEl = document.getElementById('aiHistoryCount');
+        if (!listEl || !countEl) return;
+
+        const query = state.searchQuery.trim().toLowerCase();
+        const filtered = query
+            ? state.conversations.filter(c => conversationLabel(c).toLowerCase().includes(query))
+            : state.conversations;
+
+        const total = state.conversations.length;
+        countEl.textContent = total === 1 ? '1 conversation' : `${total} conversations`;
+
+        listEl.replaceChildren();
+        if (filtered.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'ai-history-empty';
+            empty.textContent = query
+                ? `No conversations matching "${state.searchQuery.trim()}".`
+                : 'No saved conversations yet. Send a message to start one.';
+            listEl.append(empty);
+            return;
+        }
+
+        const groups = groupConversationsByDate(filtered);
+        groups.forEach(group => {
+            const label = document.createElement('div');
+            label.className = 'ai-history-group-label';
+            label.textContent = group.label;
+            listEl.append(label);
+            group.items.forEach(conversation => {
+                listEl.append(buildHistoryItemElement(conversation));
+            });
+        });
+    }
+
+    function buildHistoryItemElement(conversation) {
+        const row = document.createElement('div');
+        row.className = 'ai-history-item';
+        row.setAttribute('role', 'listitem');
+        if (conversation.id === state.conversationId) {
+            row.classList.add('is-active');
+        }
+
+        if (state.confirmDeleteId === conversation.id) {
+            row.classList.add('is-confirming');
+            row.append(buildRowDeleteConfirm(conversation));
+            return row;
+        }
+
+        if (state.editingId === conversation.id) {
+            row.append(buildRowRenameForm(conversation));
+            return row;
+        }
+
+        const selectBtn = document.createElement('button');
+        selectBtn.type = 'button';
+        selectBtn.className = 'ai-history-select-btn';
+        if (conversation.id === state.conversationId) {
+            selectBtn.setAttribute('aria-current', 'true');
+        }
+        selectBtn.addEventListener('click', () => selectConversation(conversation.id));
+
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'ai-history-item-title';
+        const title = conversationLabel(conversation);
+        titleSpan.textContent = title;
+        titleSpan.title = title;
+
+        const timeSpan = document.createElement('span');
+        timeSpan.className = 'ai-history-item-time';
+        timeSpan.textContent = formatRelativeTime(conversation.updated_at || conversation.created_at);
+
+        selectBtn.append(titleSpan, timeSpan);
+
+        const actions = document.createElement('div');
+        actions.className = 'ai-history-item-actions';
+
+        const renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'ai-history-action-btn';
+        renameBtn.title = 'Rename chat';
+        renameBtn.setAttribute('aria-label', `Rename ${title}`);
+        renameBtn.append(createSvgIcon(['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z']));
+        renameBtn.addEventListener('click', event => {
+            event.stopPropagation();
+            state.confirmDeleteId = null;
+            state.editingId = conversation.id;
+            renderHistoryList();
+        });
+
+        const deleteBtn = document.createElement('button');
+        deleteBtn.type = 'button';
+        deleteBtn.className = 'ai-history-action-btn is-danger';
+        deleteBtn.title = 'Delete chat';
+        deleteBtn.setAttribute('aria-label', `Delete ${title}`);
+        deleteBtn.append(createSvgIcon([
+            'M3 6h18',
+            'M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2',
+            'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6',
+            'M10 11v6',
+            'M14 11v6'
+        ]));
+        deleteBtn.addEventListener('click', event => {
+            event.stopPropagation();
+            state.editingId = null;
+            state.confirmDeleteId = conversation.id;
+            renderHistoryList();
+        });
+
+        actions.append(renameBtn, deleteBtn);
+        row.append(selectBtn, actions);
+        return row;
+    }
+
+    function buildRowDeleteConfirm(conversation) {
+        const wrap = document.createElement('div');
+        wrap.className = 'ai-history-row-confirm';
+
+        const text = document.createElement('span');
+        text.className = 'ai-history-row-confirm-text';
+        text.textContent = 'Delete this chat?';
+
+        const buttons = document.createElement('div');
+        buttons.className = 'ai-history-row-confirm-actions';
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'ai-pill-btn';
+        cancelBtn.textContent = 'Cancel';
+        cancelBtn.addEventListener('click', event => {
+            event.stopPropagation();
+            state.confirmDeleteId = null;
+            renderHistoryList();
+        });
+
+        const confirmBtn = document.createElement('button');
+        confirmBtn.type = 'button';
+        confirmBtn.className = 'ai-pill-btn ai-pill-btn-danger';
+        confirmBtn.textContent = 'Delete';
+        confirmBtn.addEventListener('click', event => {
+            event.stopPropagation();
+            confirmBtn.disabled = true;
+            deleteConversation(conversation.id, { keepHistoryOpen: true });
+        });
+
+        buttons.append(cancelBtn, confirmBtn);
+        wrap.append(text, buttons);
+        return wrap;
+    }
+
+    function buildRowRenameForm(conversation) {
+        const form = document.createElement('form');
+        form.className = 'ai-history-rename-form';
+
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'ai-history-rename-input';
+        input.maxLength = 120;
+        input.value = conversation.title || '';
+        input.placeholder = 'Conversation title...';
+        input.setAttribute('aria-label', 'Conversation title');
+
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'submit';
+        saveBtn.className = 'ai-pill-btn ai-pill-btn-primary';
+        saveBtn.textContent = 'Save';
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'ai-pill-btn';
+        cancelBtn.textContent = 'Cancel';
+        cancelBtn.addEventListener('click', () => {
+            state.editingId = null;
+            renderHistoryList();
+        });
+
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            renameConversation(conversation.id, input.value);
+        });
+
+        form.append(input, saveBtn, cancelBtn);
+        window.requestAnimationFrame(() => {
+            input.focus();
+            input.select();
+        });
+        return form;
+    }
+
+    function createSvgIcon(paths) {
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('class', 'ai-icon');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('aria-hidden', 'true');
+        paths.forEach(d => {
+            const path = document.createElementNS(SVG_NS, 'path');
+            path.setAttribute('d', d);
+            svg.append(path);
+        });
+        return svg;
+    }
+
+    function groupConversationsByDate(conversations) {
+        const now = new Date();
+        const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const dayMs = 24 * 60 * 60 * 1000;
+        const startOfYesterday = startOfToday - dayMs;
+        const startOfWeek = startOfToday - 7 * dayMs;
+
+        const buckets = [
+            { key: 'today', label: 'Today', items: [] },
+            { key: 'yesterday', label: 'Yesterday', items: [] },
+            { key: 'week', label: 'Previous 7 Days', items: [] },
+            { key: 'older', label: 'Older', items: [] }
+        ];
+
+        conversations.forEach(conversation => {
+            const ts = Date.parse(conversation.updated_at || conversation.created_at || '');
+            if (Number.isNaN(ts) || ts >= startOfToday) {
+                buckets[0].items.push(conversation);
+            } else if (ts >= startOfYesterday) {
+                buckets[1].items.push(conversation);
+            } else if (ts >= startOfWeek) {
+                buckets[2].items.push(conversation);
+            } else {
+                buckets[3].items.push(conversation);
+            }
+        });
+
+        return buckets.filter(bucket => bucket.items.length > 0);
+    }
+
+    function formatRelativeTime(isoTimestamp) {
+        const ts = Date.parse(isoTimestamp || '');
+        if (Number.isNaN(ts)) return '';
+        const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+        if (diffSec < 60) return 'Now';
+        if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
+        if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
+        if (diffSec < 604800) return `${Math.floor(diffSec / 86400)}d`;
+        return new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     }
 
     function createLiveTurnTracker(elements) {
@@ -537,10 +1077,11 @@
     function handleSseEvent(tracker, sseEvent) {
         if (sseEvent.event === 'message_started') {
             const payload = JSON.parse(sseEvent.data);
-            const option = document.getElementById('aiConversationSelect').selectedOptions[0];
-            if (option && payload.title) {
-                option.textContent = displayTitle(payload.title);
-                option.title = option.textContent;
+            const active = findConversation(state.conversationId);
+            if (active && payload.title) {
+                active.title = payload.title;
+                syncTopbarState();
+                renderHistoryList();
             }
         } else if (sseEvent.event === 'reasoning_delta') {
             const payload = JSON.parse(sseEvent.data);
@@ -834,17 +1375,12 @@
     }
 
     async function refreshConversationTitles() {
-        const response = await authenticatedRequest('/api/ai/conversations');
+        const response = await authenticatedRequest(`/api/ai/conversations?limit=${CONVERSATION_LIMIT}`);
         if (!response.ok) return;
-        const conversations = await response.json();
-        const select = document.getElementById('aiConversationSelect');
-        const selectedId = state.conversationId;
-        select.replaceChildren();
-        conversations.forEach(conversation => appendConversationOption(select, conversation, false));
-        if (selectedId) {
-            select.value = selectedId;
-        }
-        applySelectedConversation();
+        const fetched = await response.json();
+        state.conversations = fetched.filter(c => !state.deletingIds.has(c.id));
+        syncTopbarState();
+        renderHistoryList();
     }
 
     async function authenticatedRequest(url, options = {}) {
@@ -1169,11 +1705,12 @@
     }
 
     function updateSendingControls() {
-        document.getElementById('aiChatSendButton').disabled = state.sending;
+        const sendBtn = document.getElementById('aiChatSendButton');
+        sendBtn.disabled = state.sending;
+        sendBtn.hidden = state.sending;
         document.getElementById('aiChatStopButton').hidden = !state.sending;
         document.getElementById('aiChatInput').disabled = state.sending;
         document.getElementById('aiModelSelect').disabled = state.sending;
-        document.getElementById('aiConversationSelect').disabled = state.sending;
         document.getElementById('aiNewConversationButton').disabled = state.sending;
     }
 })();

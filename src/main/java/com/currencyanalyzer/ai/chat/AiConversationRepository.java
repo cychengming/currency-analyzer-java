@@ -118,6 +118,20 @@ public class AiConversationRepository {
         return deleted > 0;
     }
 
+    public Optional<AiConversation> updateTitleByIdAndUsername(UUID id, String username, String title) {
+        int updated = jdbcTemplate.update("""
+                UPDATE ai_conversations
+                SET title = ?
+                WHERE id = ? AND username = ? AND deleted_at IS NULL
+                """,
+            title, id, username
+        );
+        if (updated == 0) {
+            return Optional.empty();
+        }
+        return findOwned(id, username);
+    }
+
     public boolean existsByIdAndUsername(UUID id, String username) {
         Integer count = jdbcTemplate.queryForObject("""
                 SELECT COUNT(*) FROM ai_conversations
