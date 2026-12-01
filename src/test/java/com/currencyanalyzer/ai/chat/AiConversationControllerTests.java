@@ -43,6 +43,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -117,6 +118,55 @@ class AiConversationControllerTests {
         mockMvc.perform(get("/api/ai/conversations").with(user("alice")))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$").isEmpty());
+    }
+
+    @Test
+    void renamesOnlyOwnedConversationsAndValidatesTitle() throws Exception {
+        MvcResult created = mockMvc.perform(post("/api/ai/conversations")
+                .with(user("rename-owner"))
+                .with(csrf()))
+            .andExpect(status().isCreated())
+            .andReturn();
+        String id = JsonMapper.builder().build()
+            .readTree(created.getResponse().getContentAsString())
+            .get("id").asText();
+
+        mockMvc.perform(patch("/api/ai/conversations/{id}", id)
+                .with(user("other-user"))
+                .with(csrf())
+                .contentType("application/json")
+                .content("{\"title\":\"Stolen title\"}"))
+            .andExpect(status().isNotFound());
+
+        mockMvc.perform(patch("/api/ai/conversations/{id}", id)
+                .with(user("rename-owner"))
+                .with(csrf())
+                .contentType("application/json")
+                .content("{\"title\":\"   \"}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("title must not be blank"));
+
+        mockMvc.perform(patch("/api/ai/conversations/{id}", id)
+                .with(user("rename-owner"))
+                .with(csrf())
+                .contentType("application/json")
+                .content(JsonMapper.builder().build().createObjectNode()
+                    .put("title", "a".repeat(121)).toString()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("title must be at most 120 characters"));
+
+        mockMvc.perform(patch("/api/ai/conversations/{id}", id)
+                .with(user("rename-owner"))
+                .with(csrf())
+                .contentType("application/json")
+                .content("{\"title\":\"  EUR/USD   Weekly Plan  \"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(id))
+            .andExpect(jsonPath("$.title").value("EUR/USD Weekly Plan"));
+
+        mockMvc.perform(get("/api/ai/conversations").with(user("rename-owner")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].title").value("EUR/USD Weekly Plan"));
     }
 
     @Test

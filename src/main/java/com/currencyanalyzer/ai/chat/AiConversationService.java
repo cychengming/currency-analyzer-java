@@ -46,6 +46,7 @@ public class AiConversationService {
 
     private static final int MAX_TOOL_ROUNDS = 3;
     private static final int MAX_TOOL_CALLS_PER_ROUND = 4;
+    private static final int MAX_TITLE_CHARS = 120;
 
     private final AiConversationRepository conversationRepository;
     private final AiProvider aiProvider;
@@ -132,6 +133,44 @@ public class AiConversationService {
             throw new IllegalArgumentException("limit must be between 1 and 100");
         }
         return conversationRepository.findByUsername(username, limit);
+    }
+
+    @Transactional
+    public Optional<AiConversation> update(
+        String username,
+        UUID conversationId,
+        String modelChoice,
+        String rawTitle
+    ) {
+        if (modelChoice == null && rawTitle == null) {
+            throw new IllegalArgumentException("At least one of model or title must be provided");
+        }
+        Optional<AiConversation> updated = Optional.empty();
+        if (modelChoice != null) {
+            updated = updateModel(username, conversationId, modelChoice);
+            if (updated.isEmpty()) {
+                return Optional.empty();
+            }
+        }
+        if (rawTitle != null) {
+            updated = rename(username, conversationId, rawTitle);
+        }
+        return updated;
+    }
+
+    @Transactional
+    public Optional<AiConversation> rename(String username, UUID conversationId, String rawTitle) {
+        if (rawTitle == null) {
+            throw new IllegalArgumentException("title must not be blank");
+        }
+        String normalized = rawTitle.replaceAll("\\s+", " ").trim();
+        if (normalized.isEmpty()) {
+            throw new IllegalArgumentException("title must not be blank");
+        }
+        if (normalized.length() > MAX_TITLE_CHARS) {
+            throw new IllegalArgumentException("title must be at most " + MAX_TITLE_CHARS + " characters");
+        }
+        return conversationRepository.updateTitleByIdAndUsername(conversationId, username, normalized);
     }
 
     @Transactional

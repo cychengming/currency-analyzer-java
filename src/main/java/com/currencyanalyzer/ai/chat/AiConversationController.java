@@ -67,19 +67,26 @@ public class AiConversationController {
             ));
     }
 
-    @PatchMapping("/{conversationId}")
-    public ResponseEntity<AiConversation> updateModel(
+    @PatchMapping(value = "/{conversationId}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Object> updateConversation(
         Authentication authentication,
         @PathVariable UUID conversationId,
-        @RequestBody(required = false) UpdateModelRequest request
+        @RequestBody(required = false) UpdateConversationRequest request
     ) {
         roleGuard.requireMemberOrAdmin(authentication, VIEWER_AI_DENIED);
-        Optional<AiConversation> updated = conversationService.updateModel(
+        Optional<AiConversation> updated = conversationService.update(
             authentication.getName(),
             conversationId,
-            request == null ? null : request.model()
+            request == null ? null : request.model(),
+            request == null ? null : request.title()
         );
-        return updated.map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.notFound().build());
+        if (updated.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                "success", false,
+                "error", "Conversation not found"
+            ));
+        }
+        return ResponseEntity.ok(updated.get());
     }
 
     @GetMapping
@@ -162,6 +169,6 @@ public class AiConversationController {
     public record CreateConversationRequest(String model) {
     }
 
-    public record UpdateModelRequest(String model) {
+    public record UpdateConversationRequest(String model, String title) {
     }
 }
