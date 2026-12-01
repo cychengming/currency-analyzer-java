@@ -23,6 +23,7 @@ on:
       - "src/main/java/**/web/**"
       - "src/main/java/**/marketdata/**"
       - "src/main/java/**/config/**"
+      - "src/main/java/**/ai/**"
 
 # The job token keeps contents: read and pull-requests: write so the
 # DeepSeek Raven installation token can be used to read and post the review.
