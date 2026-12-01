@@ -1,0 +1,74 @@
+# Security review for sensitive Java packages.
+# Required repository secret: DEEPSEEK_API_KEY
+# Add it under Settings -> Secrets and variables -> Actions.
+# Value: a DeepSeek API key from https://platform.deepseek.com
+# Never hardcode the key. Fork pull requests do not receive this secret.
+
+name: AI Code Review
+
+on:
+  pull_request:
+    types:
+      - ready_for_review
+      - synchronize
+    branches:
+      - master
+      - main
+    paths:
+      - "src/main/java/**/auth/**"
+      - "src/main/java/**/trade/**"
+      - "src/main/java/**/storage/**"
+      - "src/main/java/**/web/**"
+      - "src/main/java/**/marketdata/**"
+      - "src/main/java/**/config/**"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ai-code-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  security-review:
+    if: github.event.pull_request.draft == false
+    name: Security review
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: DeepSeek security review
+        uses: hustcer/deepseek-review@15a228bf15e01ef1f4d195eab4febbd7809dd2ed # v1.22
+        with:
+          chat-token: ${{ secrets.DEEPSEEK_API_KEY }}
+          github-token: ${{ github.token }}
+          # Current Flash id. deepseek-v4-flash still routes here at Flash price.
+          model: deepseek-flash
+          base-url: https://api.deepseek.com
+          # Empty exclude skips the action's awk filter. Path filters above already gate the job.
+          exclude-patterns: ""
+          sys-prompt: |
+            You are a security reviewer for a Java 25 Spring Boot foreign-exchange service.
+            Review the pull request diff for security defects only.
+            Ignore style, formatting, naming, and general code quality.
+            Prioritize these issues, in order:
+            1. Authentication or authorization bypass, including a missing role or allowlist check and permitAll on a mutating endpoint.
+            2. Injection: SQL, command, and Spring Expression Language (SpEL).
+            3. Credential or secret exposure in source, logs, or responses.
+            4. Insecure deserialization.
+            5. Server-side request forgery or other unsafe external calls.
+            6. Path traversal, including an object-storage prefix that can escape its root.
+            7. Missing input validation on trade or web endpoints.
+            Report only issues that are visible in the diff.
+            For each finding, use exactly these fields:
+            - File
+            - Lines
+            - Risk: Critical, High, or Medium
+            - Explanation
+            - Concrete fix
+            If nothing important is present, reply with exactly: No important security findings.
+            Do not invent issues.
+          user-prompt: |
+            Review the following diff for the security issues in the system prompt.
+            Post a structured finding for each real issue.
+            If there is no important security issue, say so clearly.
