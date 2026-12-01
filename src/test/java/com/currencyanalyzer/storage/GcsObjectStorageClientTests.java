@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -158,6 +159,7 @@ class GcsObjectStorageClientTests {
         assertEquals(1, scoped.size());
         assertEquals("knowledge/note.md", scoped.getFirst().key());
         assertEquals(List.of("knowledge/note.md"), local.list("/knowledge/").stream().map(ObjectStorageClient.StoredObjectSummary::key).toList());
+        assertEquals(List.of("knowledge/note.md"), local.list("knowledge\\").stream().map(ObjectStorageClient.StoredObjectSummary::key).toList());
         assertEquals(3, local.list("  ").size());
         assertEquals(3, local.list("///").size());
 
@@ -188,6 +190,9 @@ class GcsObjectStorageClientTests {
         ArgumentCaptor<Storage.BlobListOption> optionCaptor = ArgumentCaptor.forClass(Storage.BlobListOption.class);
         verify(storage).list(eq("currency-analyze"), optionCaptor.capture());
         assertEquals(Storage.BlobListOption.prefix("knowledge/"), optionCaptor.getValue());
+
+        assertEquals(List.of("knowledge/note.md"), client.list("knowledge\\").stream().map(ObjectStorageClient.StoredObjectSummary::key).toList());
+        verify(storage, times(2)).list(eq("currency-analyze"), eq(Storage.BlobListOption.prefix("knowledge/")));
 
         assertThrows(IllegalArgumentException.class, () -> client.list("../other-bucket"));
         assertThrows(IllegalArgumentException.class, () -> client.list("knowledge/..\u0000"));
