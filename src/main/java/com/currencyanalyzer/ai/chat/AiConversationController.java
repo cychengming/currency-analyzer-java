@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -110,6 +111,24 @@ public class AiConversationController {
         return ResponseEntity.noContent().build();
     }
 
+    @PatchMapping(value = "/{conversationId}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Object> rename(
+        Authentication authentication,
+        @PathVariable UUID conversationId,
+        @RequestBody(required = false) RenameConversationRequest request
+    ) {
+        roleGuard.requireMemberOrAdmin(authentication, VIEWER_AI_DENIED);
+        String title = request == null ? null : request.title();
+        Optional<AiConversation> renamed = conversationService.rename(authentication.getName(), conversationId, title);
+        if (renamed.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                "success", false,
+                "error", "Conversation not found"
+            ));
+        }
+        return ResponseEntity.ok(renamed.get());
+    }
+
     @DeleteMapping("/{conversationId}")
     public ResponseEntity<Map<String, Object>> delete(
         Authentication authentication,
@@ -126,5 +145,8 @@ public class AiConversationController {
     }
 
     public record SendMessageRequest(String message) {
+    }
+
+    public record RenameConversationRequest(String title) {
     }
 }

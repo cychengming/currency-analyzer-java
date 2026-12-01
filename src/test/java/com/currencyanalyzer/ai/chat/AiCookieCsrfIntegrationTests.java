@@ -13,8 +13,11 @@ import org.springframework.test.web.servlet.MvcResult;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(
@@ -39,10 +42,30 @@ class AiCookieCsrfIntegrationTests {
         assertNotNull(csrfCookie);
         assertEquals(token, csrfCookie.getValue());
 
-        mockMvc.perform(post("/api/ai/conversations")
+        MvcResult created = mockMvc.perform(post("/api/ai/conversations")
                 .with(user("csrf-user"))
                 .cookie(csrfCookie)
                 .header("X-XSRF-TOKEN", token))
-            .andExpect(status().isCreated());
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        String id = JsonMapper.builder().build()
+            .readTree(created.getResponse().getContentAsString())
+            .get("id").asText();
+
+        mockMvc.perform(patch("/api/ai/conversations/{id}", id)
+                .with(user("csrf-user"))
+                .cookie(csrfCookie)
+                .header("X-XSRF-TOKEN", token)
+                .contentType("application/json")
+                .content("{\"title\":\"Gold Outlook\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.title").value("Gold Outlook"));
+
+        mockMvc.perform(delete("/api/ai/conversations/{id}", id)
+                .with(user("csrf-user"))
+                .cookie(csrfCookie)
+                .header("X-XSRF-TOKEN", token))
+            .andExpect(status().isNoContent());
     }
 }

@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @Repository
@@ -63,6 +64,28 @@ public class AiConversationRepository {
             id, username
         );
         return deleted > 0;
+    }
+
+    public Optional<AiConversation> updateTitleByIdAndUsername(UUID id, String username, String title) {
+        int updated = jdbcTemplate.update("""
+                UPDATE ai_conversations
+                SET title = ?
+                WHERE id = ? AND username = ? AND deleted_at IS NULL
+                """,
+            title, id, username
+        );
+        if (updated == 0) {
+            return Optional.empty();
+        }
+        List<AiConversation> found = jdbcTemplate.query("""
+                SELECT id, title, created_at, updated_at
+                FROM ai_conversations
+                WHERE id = ? AND username = ? AND deleted_at IS NULL
+                """,
+            (resultSet, rowNumber) -> mapConversation(resultSet),
+            id, username
+        );
+        return found.isEmpty() ? Optional.empty() : Optional.of(found.getFirst());
     }
 
     public boolean existsByIdAndUsername(UUID id, String username) {
