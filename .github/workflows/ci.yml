@@ -23,6 +23,35 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
+      # mvnw downloads apache-maven-*-bin.zip with one wget and no retry.
+      # A transient failure talking to repo.maven.apache.org aborts verify
+      # before compile or tests (run 46571567286). Retry only that fetch.
+      - name: Install Maven distribution
+        shell: bash
+        run: |
+          attempts=3
+          delay_seconds=5
+          for attempt in $(seq 1 "$attempts"); do
+            log=$(mktemp)
+            if ./mvnw -B -ntp -v >"$log" 2>&1; then
+              cat "$log"
+              rm -f "$log"
+              exit 0
+            fi
+            cat "$log"
+            if ! grep -q "Failed to fetch" "$log"; then
+              echo "Maven wrapper failed for a reason other than the distribution download; not retrying." >&2
+              rm -f "$log"
+              exit 1
+            fi
+            rm -f "$log"
+            if [ "$attempt" -eq "$attempts" ]; then
+              echo "Maven distribution download failed after ${attempts} attempts." >&2
+              exit 1
+            fi
+            echo "Maven distribution download failed (attempt ${attempt}/${attempts}); retrying in ${delay_seconds}s." >&2
+            sleep "$delay_seconds"
+          done
       - name: Verify
         run: ./mvnw -B -ntp verify
       - name: Analyze with SonarQube Cloud
