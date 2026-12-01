@@ -104,19 +104,23 @@ public class GcsObjectStorageClient implements ObjectStorageClient {
     @Override
     public List<StoredObjectSummary> list(String prefix) {
         requireBucket();
-        String normalizedPrefix = normalizePrefix(prefix);
+        String normalizedPrefix = StorageKeys.normalizeListPrefix(prefix);
         try {
             List<StoredObjectSummary> results = new ArrayList<>();
             Iterable<Blob> blobs = normalizedPrefix.isEmpty()
                 ? client().list(bucket).iterateAll()
                 : client().list(bucket, Storage.BlobListOption.prefix(normalizedPrefix)).iterateAll();
             for (Blob blob : blobs) {
-                if (blob.isDirectory() || blob.getName().endsWith("/")) {
+                String name = blob.getName();
+                if (name == null || blob.isDirectory() || name.endsWith("/")) {
+                    continue;
+                }
+                if (!normalizedPrefix.isEmpty() && !name.startsWith(normalizedPrefix)) {
                     continue;
                 }
                 long size = blob.getSize() == null ? 0L : blob.getSize();
                 String generation = blob.getGeneration() == null ? null : blob.getGeneration().toString();
-                results.add(new StoredObjectSummary(blob.getName(), size, blob.getContentType(), generation));
+                results.add(new StoredObjectSummary(name, size, blob.getContentType(), generation));
             }
             return List.copyOf(results);
         } catch (com.google.cloud.storage.StorageException exception) {
@@ -223,17 +227,6 @@ public class GcsObjectStorageClient implements ObjectStorageClient {
         }
         if (cleaned.isEmpty() || cleaned.contains("..")) {
             throw new IllegalArgumentException("Invalid objectKey");
-        }
-        return cleaned;
-    }
-
-    private static String normalizePrefix(String prefix) {
-        if (prefix == null || prefix.isBlank()) {
-            return "";
-        }
-        String cleaned = prefix.replace('\\', '/').trim();
-        while (cleaned.startsWith("/")) {
-            cleaned = cleaned.substring(1);
         }
         return cleaned;
     }
