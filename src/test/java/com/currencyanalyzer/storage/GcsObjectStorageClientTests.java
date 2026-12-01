@@ -7,6 +7,7 @@ import com.google.cloud.storage.BlobInfo;
 import com.google.cloud.storage.Storage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 
 import java.net.InetSocketAddress;
 import java.net.Proxy;
@@ -27,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class GcsObjectStorageClientTests {
@@ -143,5 +146,65 @@ class GcsObjectStorageClientTests {
 
         assertThrows(IllegalArgumentException.class, () -> local.get("../escape.md"));
         assertThrows(IllegalArgumentException.class, () -> local.put("", new byte[] {1}, "text/plain"));
+    }
+
+    @Test
+    void listPrefixStaysInsideDirectoryAndRejectsTraversal(@TempDir Path tempDir) {
+        LocalObjectStorageClient local = new LocalObjectStorageClient(tempDir.toString());
+        local.put("knowledge/note.md", "note".getBytes(StandardCharsets.UTF_8), "text/markdown");
+        local.put("knowledge-other/secret.md", "secret".getBytes(StandardCharsets.UTF_8), "text/plain");
+        local.put("knowledge.md", "root".getBytes(StandardCharsets.UTF_8), "text/markdown");
+
+        List<ObjectStorageClient.StoredObjectSummary> scoped = local.list("knowledge");
+        assertEquals(1, scoped.size());
+        assertEquals("knowledge/note.md", scoped.getFirst().key());
+        assertEquals(List.of("knowledge/note.md"), local.list("/knowledge/").stream().map(ObjectStorageClient.StoredObjectSummary::key).toList());
+        assertEquals(List.of("knowledge/note.md"), local.list("knowledge\\").stream().map(ObjectStorageClient.StoredObjectSummary::key).toList());
+        assertEquals(3, local.list("  ").size());
+        assertEquals(3, local.list("///").size());
+
+        assertThrows(IllegalArgumentException.class, () -> local.list(".."));
+        assertThrows(IllegalArgumentException.class, () -> local.list("knowledge/../../etc"));
+        assertThrows(IllegalArgumentException.class, () -> local.list("knowledge/\nsecret"));
+    }
+
+    @Test
+    void gcsListPrefixDoesNotIncludeSiblingObjects() {
+        Storage storage = mock(Storage.class);
+        Blob note = blob("knowledge/note.md", 4L);
+        Blob sibling = blob("knowledge-other/secret.md", 6L);
+        Blob exactStem = blob("knowledge.md", 3L);
+        Blob directory = mock(Blob.class);
+        when(directory.isDirectory()).thenReturn(true);
+        when(directory.getName()).thenReturn("knowledge/");
+
+        @SuppressWarnings("unchecked")
+        Page<Blob> page = mock(Page.class);
+        when(page.iterateAll()).thenReturn(List.of(directory, note, sibling, exactStem));
+        when(storage.list(eq("currency-analyze"), any(Storage.BlobListOption.class))).thenReturn(page);
+
+        GcsObjectStorageClient client = new GcsObjectStorageClient("proj-1", "currency-analyze", () -> storage);
+        List<ObjectStorageClient.StoredObjectSummary> scoped = client.list("knowledge");
+        assertEquals(List.of("knowledge/note.md"), scoped.stream().map(ObjectStorageClient.StoredObjectSummary::key).toList());
+
+        ArgumentCaptor<Storage.BlobListOption> optionCaptor = ArgumentCaptor.forClass(Storage.BlobListOption.class);
+        verify(storage).list(eq("currency-analyze"), optionCaptor.capture());
+        assertEquals(Storage.BlobListOption.prefix("knowledge/"), optionCaptor.getValue());
+
+        assertEquals(List.of("knowledge/note.md"), client.list("knowledge\\").stream().map(ObjectStorageClient.StoredObjectSummary::key).toList());
+        verify(storage, times(2)).list(eq("currency-analyze"), eq(Storage.BlobListOption.prefix("knowledge/")));
+
+        assertThrows(IllegalArgumentException.class, () -> client.list("../other-bucket"));
+        assertThrows(IllegalArgumentException.class, () -> client.list("knowledge/..\u0000"));
+    }
+
+    private static Blob blob(String name, long size) {
+        Blob blob = mock(Blob.class);
+        when(blob.isDirectory()).thenReturn(false);
+        when(blob.getName()).thenReturn(name);
+        when(blob.getSize()).thenReturn(size);
+        when(blob.getContentType()).thenReturn("text/plain");
+        when(blob.getGeneration()).thenReturn(7L);
+        return blob;
     }
 }
