@@ -65,10 +65,10 @@ public class LocalObjectStorageClient implements ObjectStorageClient {
 
     @Override
     public List<StoredObjectSummary> list(String prefix) {
+        String normalizedPrefix = StorageKeys.normalizeListPrefix(prefix);
         if (!Files.isDirectory(rootDirectory)) {
             return List.of();
         }
-        String normalizedPrefix = normalizePrefix(prefix);
         List<StoredObjectSummary> items = new ArrayList<>();
         try (Stream<Path> walk = Files.walk(rootDirectory)) {
             walk.filter(Files::isRegularFile)
@@ -118,15 +118,5 @@ public class LocalObjectStorageClient implements ObjectStorageClient {
         }
         return cleaned;
     }
-
-    private static String normalizePrefix(String prefix) {
-        if (prefix == null || prefix.isBlank()) {
-            return "";
-        }
-        String cleaned = prefix.replace('\\', '/').trim();
-        while (cleaned.startsWith("/")) {
-            cleaned = cleaned.substring(1);
-        }
-        return cleaned;
-    }
 }
+
