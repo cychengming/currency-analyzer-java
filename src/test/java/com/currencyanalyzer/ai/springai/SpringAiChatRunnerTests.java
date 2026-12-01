@@ -180,7 +180,11 @@ class SpringAiChatRunnerTests {
         AiProviderException missingKey = assertThrows(AiProviderException.class, () ->
             missing.answer("Be brief.", List.of(), quiet(), () -> false)
         );
-        assertEquals("DeepSeek API key is not configured", missingKey.getMessage());
+        assertEquals(AiProviderException.DEEPSEEK_KEY_MISSING, missingKey.getMessage());
+        AiProviderException geminiKey = assertThrows(AiProviderException.class, () ->
+            missing.answer("Be brief.", List.of(), quiet(), () -> false, "gemini-2.5-flash")
+        );
+        assertEquals(AiProviderException.GEMINI_KEY_MISSING, geminiKey.getMessage());
 
         SpringAiChatRunner cancelled = runner(new FailingChatModel(new IllegalStateException("stopped")));
         int[] cancellationChecks = {0};

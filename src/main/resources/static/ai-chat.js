@@ -2,8 +2,16 @@
     const state = {
         conversationId: null,
         abortController: null,
-        sending: false
+        sending: false,
+        model: 'deepseek-flash',
+        modelsLoaded: false
     };
+
+    const FALLBACK_MODELS = [
+        { id: 'deepseek-flash', label: 'DeepSeek Flash' },
+        { id: 'deepseek-pro', label: 'DeepSeek Pro' },
+        { id: 'gemini', label: 'Gemini' }
+    ];
 
     const TOOL_META = {
         get_live_rates: {
@@ -76,6 +84,7 @@
         document.getElementById('aiChatCloseButton').addEventListener('click', closeChat);
         document.getElementById('aiNewConversationButton').addEventListener('click', createConversation);
         document.getElementById('aiConversationSelect').addEventListener('change', selectConversation);
+        document.getElementById('aiModelSelect').addEventListener('change', changeModel);
         document.getElementById('aiChatForm').addEventListener('submit', sendMessage);
         document.getElementById('aiChatStopButton').addEventListener('click', stopResponse);
         installPanelResize(panel);
@@ -159,8 +168,99 @@
     async function openChat() {
         document.getElementById('aiChatPanel').hidden = false;
         document.getElementById('aiChatOpenButton').setAttribute('aria-expanded', 'true');
+        await ensureModels();
         await loadConversations();
         document.getElementById('aiChatInput').focus();
+    }
+
+    function displayTitle(title) {
+        const trimmed = typeof title === 'string' ? title.trim() : '';
+        return trimmed || 'New conversation';
+    }
+
+    function fillModelSelect(models) {
+        const select = document.getElementById('aiModelSelect');
+        const current = select.value || state.model;
+        select.replaceChildren();
+        models.forEach(model => {
+            const option = document.createElement('option');
+            option.value = model.id;
+            option.textContent = model.label;
+            select.append(option);
+        });
+        syncModelSelect(current);
+    }
+
+    function syncModelSelect(modelId) {
+        const select = document.getElementById('aiModelSelect');
+        const id = modelId || 'deepseek-flash';
+        if (![...select.options].some(option => option.value === id)) {
+            const extra = document.createElement('option');
+            extra.value = id;
+            extra.textContent = id;
+            select.append(extra);
+        }
+        select.value = id;
+        state.model = id;
+    }
+
+    function applySelectedConversation() {
+        const select = document.getElementById('aiConversationSelect');
+        const option = select.selectedOptions[0];
+        syncModelSelect(option ? option.dataset.model : state.model);
+    }
+
+    function appendConversationOption(select, conversation, prepend) {
+        const option = document.createElement('option');
+        option.value = conversation.id;
+        option.dataset.model = conversation.model || 'deepseek-flash';
+        option.textContent = displayTitle(conversation.title);
+        option.title = option.textContent;
+        if (prepend) {
+            select.prepend(option);
+        } else {
+            select.append(option);
+        }
+        return option;
+    }
+
+    async function ensureModels() {
+        if (state.modelsLoaded) {
+            return;
+        }
+        const response = await authenticatedRequest('/api/ai/conversations/models');
+        if (!response.ok) {
+            fillModelSelect(FALLBACK_MODELS);
+            state.modelsLoaded = true;
+            return;
+        }
+        const models = await response.json();
+        fillModelSelect(Array.isArray(models) && models.length > 0 ? models : FALLBACK_MODELS);
+        state.modelsLoaded = true;
+    }
+
+    async function changeModel(event) {
+        const select = event.target;
+        const next = select.value;
+        const previous = state.model;
+        if (!state.conversationId || next === previous || state.sending) {
+            return;
+        }
+        const response = await authenticatedRequest(
+            `/api/ai/conversations/${encodeURIComponent(state.conversationId)}`,
+            { method: 'PATCH', body: JSON.stringify({ model: next }) }
+        );
+        if (!response.ok) {
+            syncModelSelect(previous);
+            showError(await describeRequestFailure(response, 'Unable to change the model.'));
+            return;
+        }
+        state.model = next;
+        const conversation = document.getElementById('aiConversationSelect').selectedOptions[0];
+        if (conversation) {
+            conversation.dataset.model = next;
+        }
+        hideError();
     }
 
     function closeChat() {
@@ -177,15 +277,11 @@
         const conversations = await response.json();
         const select = document.getElementById('aiConversationSelect');
         select.replaceChildren();
-        conversations.forEach(conversation => {
-            const option = document.createElement('option');
-            option.value = conversation.id;
-            option.textContent = conversation.title || 'New conversation';
-            select.append(option);
-        });
+        conversations.forEach(conversation => appendConversationOption(select, conversation, false));
         if (conversations.length > 0) {
             state.conversationId = conversations[0].id;
             select.value = state.conversationId;
+            applySelectedConversation();
             await loadMessages();
         } else {
             await createConversation();
@@ -193,7 +289,11 @@
     }
 
     async function createConversation() {
-        const response = await authenticatedRequest('/api/ai/conversations', { method: 'POST' });
+        const model = document.getElementById('aiModelSelect').value || state.model || 'deepseek-flash';
+        const response = await authenticatedRequest('/api/ai/conversations', {
+            method: 'POST',
+            body: JSON.stringify({ model })
+        });
         if (!response.ok) {
             showError(await describeRequestFailure(response, 'Unable to create a conversation.'));
             return;
@@ -201,17 +301,20 @@
         const conversation = await response.json();
         state.conversationId = conversation.id;
         const select = document.getElementById('aiConversationSelect');
-        const option = document.createElement('option');
-        option.value = conversation.id;
-        option.textContent = 'New conversation';
-        select.prepend(option);
+        appendConversationOption(select, {
+            id: conversation.id,
+            title: conversation.title,
+            model: conversation.model || model
+        }, true);
         select.value = conversation.id;
+        applySelectedConversation();
         document.getElementById('aiChatMessages').replaceChildren();
         hideError();
     }
 
     async function selectConversation(event) {
         state.conversationId = event.target.value;
+        applySelectedConversation();
         await loadMessages();
     }
 
@@ -432,7 +535,14 @@
     }
 
     function handleSseEvent(tracker, sseEvent) {
-        if (sseEvent.event === 'reasoning_delta') {
+        if (sseEvent.event === 'message_started') {
+            const payload = JSON.parse(sseEvent.data);
+            const option = document.getElementById('aiConversationSelect').selectedOptions[0];
+            if (option && payload.title) {
+                option.textContent = displayTitle(payload.title);
+                option.title = option.textContent;
+            }
+        } else if (sseEvent.event === 'reasoning_delta') {
             const payload = JSON.parse(sseEvent.data);
             tracker.onReasoningDelta(payload.text || '');
         } else if (sseEvent.event === 'tool_started') {
@@ -730,13 +840,11 @@
         const select = document.getElementById('aiConversationSelect');
         const selectedId = state.conversationId;
         select.replaceChildren();
-        conversations.forEach(conversation => {
-            const option = document.createElement('option');
-            option.value = conversation.id;
-            option.textContent = conversation.title || 'New conversation';
-            select.append(option);
-        });
-        select.value = selectedId;
+        conversations.forEach(conversation => appendConversationOption(select, conversation, false));
+        if (selectedId) {
+            select.value = selectedId;
+        }
+        applySelectedConversation();
     }
 
     async function authenticatedRequest(url, options = {}) {
@@ -1064,5 +1172,8 @@
         document.getElementById('aiChatSendButton').disabled = state.sending;
         document.getElementById('aiChatStopButton').hidden = !state.sending;
         document.getElementById('aiChatInput').disabled = state.sending;
+        document.getElementById('aiModelSelect').disabled = state.sending;
+        document.getElementById('aiConversationSelect').disabled = state.sending;
+        document.getElementById('aiNewConversationButton').disabled = state.sending;
     }
 })();

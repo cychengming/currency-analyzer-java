@@ -12,6 +12,8 @@ public class AiAssistantProperties {
     private int maxInputChars = 8000;
     private int maxConcurrentPerUser = 2;
     private int maxConcurrentGlobal = 32;
+    private DeepSeek deepseek = new DeepSeek();
+    private Gemini gemini = new Gemini();
     private Knowledge knowledge = new Knowledge();
     private Usage usage = new Usage();
 
@@ -29,6 +31,22 @@ public class AiAssistantProperties {
 
     public void setModel(String model) {
         this.model = model == null || model.isBlank() ? "deepseek-flash" : model.trim();
+    }
+
+    public DeepSeek getDeepseek() {
+        return deepseek;
+    }
+
+    public void setDeepseek(DeepSeek deepseek) {
+        this.deepseek = deepseek == null ? new DeepSeek() : deepseek;
+    }
+
+    public Gemini getGemini() {
+        return gemini;
+    }
+
+    public void setGemini(Gemini gemini) {
+        this.gemini = gemini == null ? new Gemini() : gemini;
     }
 
     public int getMaxInputChars() {
@@ -69,6 +87,57 @@ public class AiAssistantProperties {
 
     public void setUsage(Usage usage) {
         this.usage = usage == null ? new Usage() : usage;
+    }
+
+    public static class DeepSeek {
+        private String apiKey = "";
+        private String flashModel = "deepseek-flash";
+        private String proModel = "deepseek-pro";
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey == null ? "" : apiKey.trim();
+        }
+
+        public String getFlashModel() {
+            return flashModel;
+        }
+
+        public void setFlashModel(String flashModel) {
+            this.flashModel = flashModel == null || flashModel.isBlank() ? "deepseek-flash" : flashModel.trim();
+        }
+
+        public String getProModel() {
+            return proModel;
+        }
+
+        public void setProModel(String proModel) {
+            this.proModel = proModel == null || proModel.isBlank() ? "deepseek-pro" : proModel.trim();
+        }
+    }
+
+    public static class Gemini {
+        private String apiKey = "";
+        private String model = "gemini-2.5-flash";
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey == null ? "" : apiKey.trim();
+        }
+
+        public String getModel() {
+            return model;
+        }
+
+        public void setModel(String model) {
+            this.model = model == null || model.isBlank() ? "gemini-2.5-flash" : model.trim();
+        }
     }
 
     public static class Knowledge {
