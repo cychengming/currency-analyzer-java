@@ -1,8 +1,10 @@
 # Security review for sensitive Java packages.
-# Required repository secret: DEEPSEEK_API_KEY
-# Add it under Settings -> Secrets and variables -> Actions.
-# Value: a DeepSeek API key from https://platform.deepseek.com
-# Never hardcode the key. Fork pull requests do not receive this secret.
+# Reviews are posted by the DeepSeek Raven GitHub App.
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+# - DEEPSEEK_API_KEY: DeepSeek API key from https://platform.deepseek.com
+# - DEEPSEEK_REVIEW_APP_ID: numeric App ID for DeepSeek Raven
+# - DEEPSEEK_REVIEW_APP_PRIVATE_KEY: that app's private key (.pem)
+# Never hardcode these values. Fork pull requests do not receive these secrets.
 
 name: AI Code Review
 
@@ -22,6 +24,8 @@ on:
       - "src/main/java/**/marketdata/**"
       - "src/main/java/**/config/**"
 
+# The job token keeps contents: read and pull-requests: write so the
+# DeepSeek Raven installation token can be used to read and post the review.
 permissions:
   contents: read
   pull-requests: write
@@ -37,11 +41,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Create DeepSeek Raven app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          # Numeric App ID. The action reads it from the app-id input.
+          app-id: ${{ secrets.DEEPSEEK_REVIEW_APP_ID }}
+          private-key: ${{ secrets.DEEPSEEK_REVIEW_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+
       - name: DeepSeek security review
         uses: hustcer/deepseek-review@15a228bf15e01ef1f4d195eab4febbd7809dd2ed # v1.22
         with:
           chat-token: ${{ secrets.DEEPSEEK_API_KEY }}
-          github-token: ${{ github.token }}
+          github-token: ${{ steps.app-token.outputs.token }}
           # Current Flash id. deepseek-v4-flash still routes here at Flash price.
           model: deepseek-flash
           base-url: https://api.deepseek.com
