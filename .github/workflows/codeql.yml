@@ -1,0 +1,74 @@
+# CodeQL SAST, separate from the Java CI verify job.
+# security-extended only: quality findings stay with SonarCloud and Qodana.
+# The weekly run keeps a default-branch baseline for pull-request comparison.
+
+name: CodeQL
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+  schedule:
+    # Monday 06:17 UTC (14:17 Asia/Shanghai). Query-pack updates still scan a quiet master.
+    - cron: "17 6 * * 1"
+
+concurrency:
+  group: codeql-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      security-events: write
+      contents: read
+      actions: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # java-kotlin is CodeQL's identifier for Java. This repository has no Kotlin.
+          - name: Java
+            language: java-kotlin
+            build-mode: manual
+          # javascript-typescript is CodeQL's identifier for JavaScript.
+          # Plain scripts only: no package.json, so the database is built without npm.
+          - name: JavaScript
+            language: javascript-typescript
+            build-mode: none
+            config: |
+              paths:
+                - src/main/resources/static
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        if: matrix.build-mode == 'manual'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+          config: ${{ matrix.config }}
+
+      - name: Build Java
+        if: matrix.build-mode == 'manual'
+        shell: bash
+        run: ./mvnw -B -ntp -DskipTests package
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:${{ matrix.language }}"
