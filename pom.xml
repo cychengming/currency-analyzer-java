@@ -34,6 +34,7 @@
         <cloud-sql-socket-factory.version>1.28.4</cloud-sql-socket-factory.version>
         <ta4j.version>0.29.0</ta4j.version>
         <hipparchus.version>4.0.3</hipparchus.version>
+        <archunit.version>1.4.1</archunit.version>
         <argLine/>
     </properties>
 
@@ -162,6 +163,12 @@
         <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.tngtech.archunit</groupId>
+            <artifactId>archunit-junit5</artifactId>
+            <version>${archunit.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

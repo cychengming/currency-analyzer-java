@@ -31,8 +31,14 @@
 - In tests, avoid self-comparisons (`assertEquals(x, x)`, `java:S5863`) and dissimilar-type `assertNotEquals` (`java:S5845`).
 
 ## Pull Request & CI Monitoring
-- After creating or updating any Pull Request (via `gh pr create` or pushing commits to an open PR branch), always monitor all PR checks (`gh pr checks <pr>`) until every check (`verify`, `SonarCloud Code Analysis`, `qodana`) finishes.
+- After creating or updating any Pull Request (via `gh pr create` or pushing commits to an open PR branch), always monitor all PR checks (`gh pr checks <pr>`) until every check (`verify`, `SonarCloud Code Analysis`, `qodana`, `PR Test Integrity Audit`) finishes.
 - Do not stop and ask the user whether to check CI — proactively inspect failing workflow logs (`gh run view <run-id> --log-failed`) and SonarCloud issues, fix all CI/test/Sonar/Qodana failures on the PR branch, push the fix, and continue monitoring until every check passes green.
+
+## Regression Testing & Agent Discipline
+- **Red → Green bug fixes:** Before fixing a bug, write a failing regression test reproducing the exact failure mode, confirm it fails for the expected reason, and then fix the production code without weakening the reproduction test.
+- **No silent test weakening:** Never delete `@Test` methods, add bare `@Disabled` annotations, or relax existing assertions to make a failing build green. If an existing test genuinely needs updating due to an intentional behavioral change, explain why in the PR description.
+- **Bounded self-repair loop:** Cap autonomous fix-and-retest retries on the same failure at **3 attempts**. If verification still fails after 3 attempts, stop and report the root cause to the user instead of hacking around tests or invariants.
+- **Executable invariants:** Keep `ArchitectureInvariantTests` passing and promote recurring structural/security failure modes into executable tests rather than relying solely on prose guidelines (see `docs/AI_ERA_REGRESSION_TESTING_STRATEGY.md`).
 
 ## Runtime & UI Hygiene
 - Respect `HTTPS_PROXY` / `HTTP_PROXY` explicitly in Google Cloud SDK HTTP transports so OAuth2/GCS calls work behind local proxies.
