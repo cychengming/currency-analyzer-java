@@ -58,6 +58,16 @@ that applies to the changed code:
      - Confirm a fresh deployment recovers or syncs automatically on startup without
        requiring a manual admin click to become usable.
 
+6. **Test Integrity & Red → Green Discipline**
+   - Inspect `git diff -- src/test/` separately from production changes.
+   - Flag any deleted `@Test` methods, newly added `@Disabled` annotations, weakened
+     assertions (e.g., replacing exact assertions with `assertNotNull` or `is2xxSuccessful`),
+     or edits to `ArchitectureInvariantTests` / `FlywayMigrationIntegrityTests` / golden fixtures.
+   - For bug fixes, confirm a regression test reproduces the failure mode and was not relaxed
+     to pass.
+   - Stop autonomous repair loops after **3 failed attempts** on the same issue and escalate
+     with a root-cause summary rather than loosening checks.
+
 ## Step 2: Java 25 Build, Test & JaCoCo Coverage Gate
 
 On Windows in this workspace, Maven requires JDK 25 (`C:\Program Files\Java\latest\jdk-25`),
@@ -92,4 +102,4 @@ Before pushing, scan modified files for the project's recurring static-analysis 
 
 ## Step 4: Post-Push CI Verification
 
-After creating or pushing to any PR branch, automatically monitor all GitHub PR check runs (`gh pr checks <pr>` — `verify`, `SonarCloud Code Analysis`, `qodana`) until every check finishes. If any check fails, inspect the logs (`gh run view <run-id> --log-failed`) and SonarCloud issues, fix them on the PR branch, push, and re-verify until every check reaches `completed` + `success`.
+After creating or pushing to any PR branch, automatically monitor all GitHub PR check runs (`gh pr checks <pr>` — `verify`, `SonarCloud Code Analysis`, `qodana`, `PR Test Integrity Audit`) until every check finishes. If any check fails, inspect the logs (`gh run view <run-id> --log-failed`) and SonarCloud issues, fix them on the PR branch, push, and re-verify until every check reaches `completed` + `success`.

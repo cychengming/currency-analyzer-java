@@ -1,0 +1,202 @@
+name: PR Test Integrity Audit
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: test-integrity-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  audit-test-diff:
+    name: Audit test diff for assertion weakening
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Analyze test diff
+        id: audit
+        shell: python3 {0}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          base_sha = os.environ["BASE_SHA"]
+          head_sha = os.environ["HEAD_SHA"]
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True, errors="replace")
+
+          changed_files = [
+              line.strip()
+              for line in git("diff", "--name-only", f"{base_sha}...{head_sha}", "--", "src/test/").splitlines()
+              if line.strip()
+          ]
+
+          findings = []
+          hard_failures = []
+
+          protected_patterns = (
+              "ArchitectureInvariantTests.java",
+              "FlywayMigrationIntegrityTests.java",
+              "src/test/resources/evals/",
+              "src/test/resources/quant/golden/",
+          )
+
+          test_annotation_re = re.compile(r"@(Test|ParameterizedTest|RepeatedTest|TestFactory)\b")
+          bare_disabled_re = re.compile(r"^\+\s*@Disabled\s*$")
+          disabled_with_reason_re = re.compile(r"^\+\s*@Disabled\s*\(")
+          assertion_re = re.compile(
+              r"\b(assert[A-Z]\w*|assertThat|verify|andExpect)\s*\("
+          )
+
+          total_tests_added = 0
+          total_tests_removed = 0
+
+          for rel_path in changed_files:
+              if any(marker in rel_path for marker in protected_patterns):
+                  findings.append(
+                      f"- **Protected invariant/golden file modified:** `{rel_path}` — confirm invariant relaxation is intentional."
+                  )
+
+              diff_text = git("diff", "-U0", f"{base_sha}...{head_sha}", "--", rel_path)
+              added_tests = 0
+              removed_tests = 0
+              added_assertions = 0
+              removed_assertions = 0
+
+              for line in diff_text.splitlines():
+                  if line.startswith("+++") or line.startswith("---"):
+                      continue
+                  if line.startswith("+"):
+                      if bare_disabled_re.match(line):
+                          hard_failures.append(
+                              f"- **Bare `@Disabled` added without reason/issue:** `{rel_path}` (`{line[1:].strip()}`)"
+                          )
+                      elif disabled_with_reason_re.match(line):
+                          findings.append(
+                              f"- **`@Disabled` annotation added:** `{rel_path}` (`{line[1:].strip()}`)"
+                          )
+                      if test_annotation_re.search(line):
+                          added_tests += 1
+                      if assertion_re.search(line):
+                          added_assertions += 1
+                  elif line.startswith("-"):
+                      if test_annotation_re.search(line):
+                          removed_tests += 1
+                      if assertion_re.search(line):
+                          removed_assertions += 1
+
+              total_tests_added += added_tests
+              total_tests_removed += removed_tests
+
+              if removed_tests > added_tests:
+                  findings.append(
+                      f"- **Net test count decreased in `{rel_path}`:** -{removed_tests} / +{added_tests} test annotations."
+                  )
+              if removed_assertions > added_assertions and removed_assertions - added_assertions >= 2:
+                  findings.append(
+                      f"- **Net assertion count decreased in `{rel_path}`:** -{removed_assertions} / +{added_assertions} assertions."
+                  )
+
+          summary_lines = [
+              "<!-- test-integrity-audit -->",
+              "### PR Test Integrity Audit",
+              "",
+              f"- Test files touched: **{len(changed_files)}**",
+              f"- Test annotations delta: **+{total_tests_added} / -{total_tests_removed}**",
+              "",
+          ]
+
+          if hard_failures:
+              summary_lines.append("#### Blocking Findings")
+              summary_lines.extend(hard_failures)
+              summary_lines.append("")
+
+          if findings:
+              summary_lines.append("#### Reviewer Attention Required")
+              summary_lines.extend(findings)
+              summary_lines.append("")
+              summary_lines.append(
+                  "> Please confirm no existing regression test or assertion was weakened to make this PR pass."
+              )
+          elif not hard_failures:
+              summary_lines.append("No test deletions, `@Disabled` additions, or assertion-weakening signals detected.")
+
+          report = "\n".join(summary_lines)
+          Path("test-integrity-report.md").write_text(report, encoding="utf-8")
+
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as handle:
+                  handle.write(report + "\n")
+
+          for item in findings:
+              print(f"::warning title=Test Integrity Audit::{item}")
+          for item in hard_failures:
+              print(f"::error title=Test Integrity Audit::{item}")
+
+          has_alerts = "true" if (findings or hard_failures) else "false"
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as handle:
+                  handle.write(f"has_alerts={has_alerts}\n")
+
+          if hard_failures:
+              sys.exit(1)
+
+      - name: Post or update PR comment on alerts
+        if: always() && steps.audit.outputs.has_alerts == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('test-integrity-report.md', 'utf8');
+            const marker = '<!-- test-integrity-audit -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+            });
+            const existing = comments.find(
+              (c) => c.user && c.user.type === 'Bot' && c.body && c.body.includes(marker)
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
