@@ -265,9 +265,9 @@ When collaborating with an AI coding agent on any feature or bug fix, follow thi
 - [x] Enforce the **Red → Green** reproduction rule and **≤ 3 retry cap** in `AGENTS.md` and `.agents/skills/pr-preflight-review/SKILL.md`.
 
 ### Phase 2 — Fault-Detection & DB Parity (Weeks 3–4)
-- [ ] Add `mutation-diff` Maven profile with **PITest** targeting changed classes in `auth`, `trade`, `storage`, `alerts`, and `quant/pipeline`.
-- [ ] Add **Testcontainers (`pgvector`)** + `maven-failsafe-plugin` (`*IT.java`) to validate `db/migration` + `db/postgresql-migration` together against real PostgreSQL.
-- [ ] Add deterministic `CountDownLatch` concurrency regression tests for async RAG ingest/delete races.
+- [x] Add `mutation-diff` Maven profile with **PITest (`1.30.2` + `pitest-junit5-plugin:1.2.3`)** and `.github/workflows/mutation-diff.yml` targeting changed classes in `auth`, `trade`, `storage`, `alerts`, and `quant/pipeline`.
+- [x] Add **Testcontainers (`pgvector/pgvector:pg16`)** + `maven-failsafe-plugin` (`PostgresMigrationAndRagIT.java`) + `.github/workflows/postgres-it.yml` to validate `db/migration` + `db/postgresql-migration`, `pgvector` cosine search, and `pg_trgm` lexical search together against real PostgreSQL.
+- [x] Add deterministic `CountDownLatch` concurrency fault-injection tests in `RagIngestionServiceTests` for stale overwrites, concurrent deletes leaving zero orphan chunks, and multi-replica optimistic SQL guards.
 
 ### Phase 3 — Domain Goldens & AI Evals (Month 2)
 - [ ] Build **Quant Golden-Master & Look-Ahead Bias (`jqwik`)** regression suite for the 5-stage FX pipeline.

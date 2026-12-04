@@ -1,0 +1,161 @@
+name: Diff Mutation Testing (PITest)
+
+on:
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - "src/main/java/com/currencyanalyzer/auth/**"
+      - "src/main/java/com/currencyanalyzer/trade/**"
+      - "src/main/java/com/currencyanalyzer/storage/**"
+      - "src/main/java/com/currencyanalyzer/alerts/**"
+      - "src/main/java/com/currencyanalyzer/quant/pipeline/**"
+      - "pom.xml"
+      - ".github/workflows/mutation-diff.yml"
+  workflow_dispatch:
+    inputs:
+      target_classes:
+        description: "Comma-separated PITest targetClasses globs (defaults to critical packages)"
+        required: false
+        default: "com.currencyanalyzer.storage.StorageKeys"
+      mutation_threshold:
+        description: "Minimum mutation score percentage (0-100)"
+        required: false
+        default: "75"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-diff-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pitest-diff:
+    name: PITest diff mutation score
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Resolve changed critical classes
+        id: targets
+        shell: python3 {0}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MANUAL_TARGETS: ${{ github.event.inputs.target_classes }}
+          MANUAL_THRESHOLD: ${{ github.event.inputs.mutation_threshold }}
+        run: |
+          import os
+          import subprocess
+
+          event_name = os.environ["EVENT_NAME"]
+          threshold = os.environ.get("MANUAL_THRESHOLD") or "75"
+
+          if event_name == "workflow_dispatch":
+              targets = (os.environ.get("MANUAL_TARGETS") or "com.currencyanalyzer.storage.StorageKeys").strip()
+          else:
+              base_sha = os.environ["BASE_SHA"]
+              head_sha = os.environ["HEAD_SHA"]
+              critical_prefixes = (
+                  "src/main/java/com/currencyanalyzer/auth/",
+                  "src/main/java/com/currencyanalyzer/trade/",
+                  "src/main/java/com/currencyanalyzer/storage/",
+                  "src/main/java/com/currencyanalyzer/alerts/",
+                  "src/main/java/com/currencyanalyzer/quant/pipeline/",
+              )
+              changed = subprocess.check_output(
+                  ["git", "diff", "--name-only", "--diff-filter=AM", f"{base_sha}...{head_sha}", "--", "src/main/java/"],
+                  text=True,
+              ).splitlines()
+              classes = []
+              for rel in changed:
+                  rel = rel.strip()
+                  if not rel.endswith(".java") or rel.endswith("package-info.java"):
+                      continue
+                  if not rel.startswith(critical_prefixes):
+                      continue
+                  fqcn = rel[len("src/main/java/") : -len(".java")].replace("/", ".")
+                  classes.append(fqcn)
+              targets = ",".join(sorted(set(classes)))
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"classes={targets}\n")
+              handle.write(f"threshold={threshold}\n")
+          print(f"Resolved PITest targets: {targets or '<none>'}")
+
+      - name: Run diff-scoped PITest mutation coverage
+        if: steps.targets.outputs.classes != ''
+        env:
+          TARGET_CLASSES: ${{ steps.targets.outputs.classes }}
+          MUTATION_THRESHOLD: ${{ steps.targets.outputs.threshold }}
+        run: |
+          ./mvnw -B -ntp -Pmutation-diff test-compile org.pitest:pitest-maven:mutationCoverage \
+            -Dpitest.targetClasses="${TARGET_CLASSES}" \
+            -Dpitest.mutationThreshold="${MUTATION_THRESHOLD}" \
+            -Dpitest.failWhenNoMutations=false
+
+      - name: Publish PITest summary
+        if: always() && steps.targets.outputs.classes != ''
+        shell: python3 {0}
+        env:
+          TARGET_CLASSES: ${{ steps.targets.outputs.classes }}
+        run: |
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report_path = Path("target/pit-reports/mutations.xml")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if not report_path.exists() or not summary_path:
+              raise SystemExit(0)
+
+          root = ET.parse(report_path).getroot()
+          mutants = list(root.findall("mutation"))
+          total = len(mutants)
+          killed = sum(1 for m in mutants if m.attrib.get("status") in ("KILLED", "TIMED_OUT", "MEMORY_ERROR"))
+          survived = [m for m in mutants if m.attrib.get("status") == "SURVIVED"]
+          no_cov = [m for m in mutants if m.attrib.get("status") == "NO_COVERAGE"]
+          score = (100.0 * killed / total) if total else 100.0
+
+          lines = [
+              "### PITest Diff Mutation Summary",
+              "",
+              f"- Target classes: `{os.environ['TARGET_CLASSES']}`",
+              f"- Total mutants: **{total}** | Killed: **{killed}** | Survived: **{len(survived)}** | No coverage: **{len(no_cov)}**",
+              f"- Mutation score: **{score:.1f}%**",
+              "",
+          ]
+          if survived or no_cov:
+              lines.append("#### Top Surviving / Uncovered Mutants (up to 15)")
+              lines.append("| Status | Class | Line | Mutator | Description |")
+              lines.append("| --- | --- | ---: | --- | --- |")
+              for m in (survived + no_cov)[:15]:
+                  status = m.attrib.get("status", "")
+                  cls = m.findtext("mutatedClass", "").split(".")[-1]
+                  line_no = m.findtext("lineNumber", "")
+                  mutator = m.findtext("mutator", "").split(".")[-1]
+                  desc = m.findtext("description", "").replace("|", "\\|")
+                  lines.append(f"| `{status}` | `{cls}` | {line_no} | `{mutator}` | {desc} |")
+
+          with open(summary_path, "a", encoding="utf-8") as handle:
+              handle.write("\n".join(lines) + "\n")
+
+      - name: Upload PITest HTML report
+        if: always() && steps.targets.outputs.classes != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: pitest-diff-report
+          path: target/pit-reports/
+          if-no-files-found: ignore

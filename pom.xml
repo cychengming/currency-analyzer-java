@@ -35,6 +35,12 @@
         <ta4j.version>0.29.0</ta4j.version>
         <hipparchus.version>4.0.3</hipparchus.version>
         <archunit.version>1.4.1</archunit.version>
+        <pitest.version>1.30.2</pitest.version>
+        <pitest.junit5.version>1.2.3</pitest.junit5.version>
+        <pitest.targetClasses>com.currencyanalyzer.auth.*,com.currencyanalyzer.trade.*,com.currencyanalyzer.storage.*,com.currencyanalyzer.alerts.*,com.currencyanalyzer.quant.pipeline.*</pitest.targetClasses>
+        <pitest.targetTests>com.currencyanalyzer.*</pitest.targetTests>
+        <pitest.mutationThreshold>75</pitest.mutationThreshold>
+        <pitest.failWhenNoMutations>false</pitest.failWhenNoMutations>
         <argLine/>
     </properties>
 
@@ -171,6 +177,16 @@
             <version>${archunit.version}</version>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -228,10 +244,69 @@
                 </configuration>
             </plugin>
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <argLine>@{argLine} "-javaagent:${settings.localRepository}/net/bytebuddy/byte-buddy-agent/${byte-buddy.version}/byte-buddy-agent-${byte-buddy.version}.jar"</argLine>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
                 <groupId>org.sonarsource.scanner.maven</groupId>
                 <artifactId>sonar-maven-plugin</artifactId>
                 <version>${sonar-maven-plugin.version}</version>
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>mutation-diff</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.pitest</groupId>
+                        <artifactId>pitest-maven</artifactId>
+                        <version>${pitest.version}</version>
+                        <dependencies>
+                            <dependency>
+                                <groupId>org.pitest</groupId>
+                                <artifactId>pitest-junit5-plugin</artifactId>
+                                <version>${pitest.junit5.version}</version>
+                            </dependency>
+                        </dependencies>
+                        <configuration>
+                            <targetClasses>
+                                <param>${pitest.targetClasses}</param>
+                            </targetClasses>
+                            <targetTests>
+                                <param>${pitest.targetTests}</param>
+                            </targetTests>
+                            <excludedTestClasses>
+                                <param>*IT</param>
+                                <param>com.currencyanalyzer.ArchitectureInvariantTests</param>
+                            </excludedTestClasses>
+                            <jvmArgs>
+                                <param>-XX:+EnableDynamicAgentLoading</param>
+                            </jvmArgs>
+                            <mutationThreshold>${pitest.mutationThreshold}</mutationThreshold>
+                            <failWhenNoMutations>${pitest.failWhenNoMutations}</failWhenNoMutations>
+                            <timestampedReports>false</timestampedReports>
+                            <outputFormats>
+                                <outputFormat>XML</outputFormat>
+                                <outputFormat>HTML</outputFormat>
+                            </outputFormats>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>
