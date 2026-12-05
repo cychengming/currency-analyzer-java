@@ -31,7 +31,7 @@
 - In tests, avoid self-comparisons (`assertEquals(x, x)`, `java:S5863`) and dissimilar-type `assertNotEquals` (`java:S5845`).
 
 ## Pull Request & CI Monitoring
-- After creating or updating any Pull Request (via `gh pr create` or pushing commits to an open PR branch), always monitor all PR checks (`gh pr checks <pr>`) until every check (`verify`, `SonarCloud Code Analysis`, `qodana`, `PR Test Integrity Audit`) finishes.
+- After creating or updating any Pull Request (via `gh pr create` or pushing commits to an open PR branch), always monitor all PR checks (`gh pr checks <pr>`) until every check (`verify`, `SonarCloud Code Analysis`, `qodana`, `PR Test Integrity Audit`, `Diff Mutation Testing (PITest)`, `PostgreSQL Parity IT (Testcontainers)`) finishes.
 - Do not stop and ask the user whether to check CI — proactively inspect failing workflow logs (`gh run view <run-id> --log-failed`) and SonarCloud issues, fix all CI/test/Sonar/Qodana failures on the PR branch, push the fix, and continue monitoring until every check passes green.
 
 ## Regression Testing & Agent Discipline

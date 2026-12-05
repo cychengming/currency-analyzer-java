@@ -1,0 +1,39 @@
+name: PostgreSQL Parity IT (Testcontainers)
+
+on:
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - "src/main/resources/db/**"
+      - "src/main/java/com/currencyanalyzer/ai/rag/**"
+      - "src/main/java/com/currencyanalyzer/migration/**"
+      - "src/test/java/com/currencyanalyzer/migration/PostgresMigrationAndRagIT.java"
+      - "pom.xml"
+      - ".github/workflows/postgres-it.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-it-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres-it:
+    name: PostgreSQL + pgvector IT
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Run PostgreSQL Testcontainers integration tests
+        run: ./mvnw -B -ntp test-compile failsafe:integration-test failsafe:verify -Dit.test=PostgresMigrationAndRagIT
