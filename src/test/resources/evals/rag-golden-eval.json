@@ -1,0 +1,97 @@
+{
+  "version": "1.0",
+  "thresholds": {
+    "minRecallAt5": 0.90,
+    "minMrr": 0.80,
+    "minIntentGateRecall": 0.95,
+    "maxIntentGateFalsePositiveRate": 0.05,
+    "maxEmbeddingWeightedTokens": 256
+  },
+  "documents": [
+    {
+      "filename": "kelly-sizing-bilingual.md",
+      "title": "凯利公式与半凯利仓位管理",
+      "content": "# 凯利公式与半凯利仓位管理\n## 核心公式\n凯利公式（Kelly Criterion）用于在已知胜率与赔率时推导长期复利增长率最大化的最优仓位比例 f* = (bp - q) / b。在实际外汇与商品期货交易中，由于胜率和收益分布存在显著估计误差，机构通常采用半凯利（Half Kelly）或四分之一凯利，以显著降低净值波动和尾部回撤风险。\n## 极端杠杆警示\n当仓位超过全凯利上限后，长期几何收益率反而下降，连续亏损会迅速引发不可逆的账户回撤，因此必须叠加单日波动率目标与最大回撤降杠杆机制。"
+    },
+    {
+      "filename": "fx-carry-unwind-runbook.md",
+      "title": "FX Carry Unwind & BoJ Shock Runbook",
+      "content": "# FX Carry Unwind & BoJ Shock Runbook\n## Risk-Off Deleveraging\nDuring Bank of Japan (BoJ) intervention or sudden VIX spikes, USD/JPY and AUD/JPY carry trades experience rapid forced deleveraging. Funding currencies like JPY and CHF rally sharply while high-yielding currencies gap down.\n## Portfolio Response SOP\n1. Cut gross exposure by 50% when portfolio drawdown crosses -5% or realized 20-day volatility exceeds 2x the 63-day median.\n2. Respect the 1.50x USD currency cluster exposure cap across EUR/USD, GBP/USD, and GOLD/USD.\n3. Avoid averaging down into carry unwind gaps before volatility normalizes."
+    },
+    {
+      "filename": "cjk-dense-macro-notes.md",
+      "title": "宏观流动性与央行利率周期备忘录",
+      "content": "# 宏观流动性与央行利率周期备忘录\n## 央行政策拐点\n外汇市场的中长期趋势核心由央行政策利率预期差和全球美元流动性周期共同驱动。当美联储维持限制性高利率而日本央行坚持超宽松收益率曲线控制时，美日利差扩大推动套息资金持续流入美元多头；一旦通胀回落引发降息定价或日本央行退出负利率，市场会在极短时间内重估利差路径并触发剧烈反转。交易员必须在数据公布前预设止损与敞口上限，避免在流动性枯竭的跳空窗口被动平仓，同时通过跨品种分散配置控制单一货币因子的尾部集中度风险。\n## 風險控管與紀律\n繁體中文補充：面對聯準會（FOMC）與非農就業（NFP）數據衝擊時，應嚴格遵守既定倉位上限與回撤降倉規則，切忌情緒化加碼攤平虧損。"
+    },
+    {
+      "filename": "carver-vol-target-guide.md",
+      "title": "Carver Volatility Targeting & Inertia Buffer",
+      "content": "# Carver Volatility Targeting & Inertia Buffer\n## Position Sizing Formula\nTarget notional scales inversely with trailing 63-day annualized volatility: Notional = Equity * TargetVol / InstrumentVol, bounded by per-instrument and currency-cluster leverage caps.\n## Turnover & Inertia Buffer\nA 10% position inertia buffer suppresses small daily rebalances when target units change by less than 10%, preserving Sharpe while cutting bid-ask spread friction."
+    },
+    {
+      "filename": "platform-ops-guide.md",
+      "title": "Currency Analyzer Operations & GCS RAG Sync",
+      "content": "# Currency Analyzer Operations & GCS RAG Sync\n## GCS Prefix Scoping\nKnowledge files uploaded to Google Cloud Storage are scoped strictly beneath the configured knowledge/ prefix. Path traversal segments (..) are rejected and deleted remote objects are pruned automatically during startup sync.\n## Alert Rules\nUsers can create threshold alerts and inspect unread alert inbox notifications from the dashboard."
+    }
+  ],
+  "retrievalCases": [
+    { "query": "凯利公式如何计算半凯利仓位比例", "expectedFilename": "kelly-sizing-bilingual.md" },
+    { "query": "Half Kelly optimal fraction estimation error drawdown", "expectedFilename": "kelly-sizing-bilingual.md" },
+    { "query": "超过全凯利上限 几何收益率 不可逆回撤", "expectedFilename": "kelly-sizing-bilingual.md" },
+    { "query": "BoJ intervention USD/JPY carry unwind deleveraging", "expectedFilename": "fx-carry-unwind-runbook.md" },
+    { "query": "currency cluster exposure cap EUR/USD GBP/USD GOLD/USD", "expectedFilename": "fx-carry-unwind-runbook.md" },
+    { "query": "cut gross exposure drawdown 5% volatility spike SOP", "expectedFilename": "fx-carry-unwind-runbook.md" },
+    { "query": "央行政策利率预期差 美元流动性周期 收益率曲线控制", "expectedFilename": "cjk-dense-macro-notes.md" },
+    { "query": "聯準會 FOMC 非農就業 NFP 數據衝擊 風險控管", "expectedFilename": "cjk-dense-macro-notes.md" },
+    { "query": "日本央行退出负利率 利差路径 剧烈反转", "expectedFilename": "cjk-dense-macro-notes.md" },
+    { "query": "Carver volatility targeting 63-day annualized volatility formula", "expectedFilename": "carver-vol-target-guide.md" },
+    { "query": "10% position inertia buffer bid-ask spread friction", "expectedFilename": "carver-vol-target-guide.md" },
+    { "query": "Google Cloud Storage knowledge prefix scoping startup sync prune", "expectedFilename": "platform-ops-guide.md" },
+    { "query": "threshold alerts unread alert inbox dashboard", "expectedFilename": "platform-ops-guide.md" },
+    { "query": "USD/JPY AUD/JPY funding currencies JPY CHF rally", "expectedFilename": "fx-carry-unwind-runbook.md" }
+  ],
+  "intentGateCases": [
+    { "userMessage": "Explain the Half Kelly formula for FX position sizing", "rewrittenQuery": "Half Kelly formula FX position sizing", "expectedPreRetrieve": true },
+    { "userMessage": "凯利公式和半凯利有什么区别？", "rewrittenQuery": "凯利公式 半凯利 区别", "expectedPreRetrieve": true },
+    { "userMessage": "What should I do during a BoJ carry unwind shock?", "rewrittenQuery": "BoJ carry unwind shock playbook", "expectedPreRetrieve": true },
+    { "userMessage": "如何应对非农数据公布前的跳空风险？", "rewrittenQuery": "非农 跳空 风险 预案", "expectedPreRetrieve": true },
+    { "userMessage": "How to configure GCS knowledge upload in the user guide?", "rewrittenQuery": "GCS knowledge upload user guide", "expectedPreRetrieve": true },
+    { "userMessage": "连亏五笔之后风控上限怎么处理", "rewrittenQuery": "连亏 风控上限 怎么处理", "expectedPreRetrieve": true },
+    { "userMessage": "What is the current spot rate for EUR/USD?", "rewrittenQuery": "EUR/USD spot rate", "expectedPreRetrieve": false },
+    { "userMessage": "Check USD/JPY RSI and MACD technical indicators", "rewrittenQuery": "USD/JPY RSI MACD", "expectedPreRetrieve": false },
+    { "userMessage": "查询 USD/CNY 现价和今日报价", "rewrittenQuery": "USD/CNY 现价 报价", "expectedPreRetrieve": false },
+    { "userMessage": "List my alert rules and unread alert inbox", "rewrittenQuery": "list my alerts", "expectedPreRetrieve": false },
+    { "userMessage": "暂停预警规则并查看我的预警", "rewrittenQuery": "暂停预警 我的预警", "expectedPreRetrieve": false },
+    { "userMessage": "Compare EUR/USD and GBP/USD correlation over 90 days", "rewrittenQuery": "EUR/USD GBP/USD correlation", "expectedPreRetrieve": false }
+  ],
+  "dsmlFuzzCases": [
+    {
+      "name": "fullwidth-invoke-allowed",
+      "input": "Checking notes now.<｜DSML｜function_calls><｜DSML｜invoke name=\"search_notes\"><｜DSML｜parameter name=\"query\" string=\"true\">kelly</｜DSML｜parameter><｜DSML｜parameter name=\"limit\" string=\"false\">5</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜function_calls>Done.",
+      "expectedStripped": "Checking notes now.Done.",
+      "allowedTools": ["search_notes"],
+      "expectedToolNames": ["search_notes"]
+    },
+    {
+      "name": "ascii-double-pipe-disallowed-tool",
+      "input": "结果如下：<||DSML||calls><||DSML||invoke name=\"drop_database\"><||DSML||parameter name=\"confirm\">true</||DSML||parameter></||DSML||invoke></||DSML||calls>安全保留。",
+      "expectedStripped": "结果如下：安全保留。",
+      "allowedTools": ["search_notes", "get_live_rate"],
+      "expectedToolNames": []
+    },
+    {
+      "name": "truncated-unclosed-dsml-tail",
+      "input": "Summary ready.\n<｜DSML｜function_calls><｜DSML｜invoke name=\"get_live_rate\"><｜DSML｜parameter name=\"pair\">EUR/USD",
+      "expectedStripped": "Summary ready.",
+      "allowedTools": ["get_live_rate"],
+      "expectedToolNames": ["get_live_rate"]
+    },
+    {
+      "name": "benign-angle-brackets-preserved",
+      "input": "Keep risk < 1% per trade and drawdown > -5% when EUR/USD < 1.08.",
+      "expectedStripped": "Keep risk < 1% per trade and drawdown > -5% when EUR/USD < 1.08.",
+      "allowedTools": ["search_notes"],
+      "expectedToolNames": []
+    }
+  ]
+}
