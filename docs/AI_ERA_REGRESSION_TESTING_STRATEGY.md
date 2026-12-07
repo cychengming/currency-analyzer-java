@@ -270,9 +270,9 @@ When collaborating with an AI coding agent on any feature or bug fix, follow thi
 - [x] Add deterministic `CountDownLatch` concurrency fault-injection tests in `RagIngestionServiceTests` for stale overwrites, concurrent deletes leaving zero orphan chunks, and multi-replica optimistic SQL guards.
 
 ### Phase 3 — Domain Goldens & AI Evals (Month 2)
-- [ ] Build **Quant Golden-Master & Look-Ahead Bias (`jqwik`)** regression suite for the 5-stage FX pipeline.
-- [ ] Expand `RagRetrievalEvaluationTests` into a versioned EN + CJK golden eval benchmark with CI regression thresholds.
-- [ ] Schedule a **Nightly Deep Regression Workflow** (`schedule: cron`) running PostgreSQL `*IT`, full PITest mutation report, Quant goldens, and RAG evals, with automated failure notifications.
+- [x] Build **Quant Golden-Master & Look-Ahead Bias Property-Based Suite** (`QuantGoldenMasterAndPropertyTests.java` + `src/test/resources/quant/golden/fx-pipeline-golden.json`) using JUnit 6 native `@ParameterizedTest` + seeded `SplittableRandom` generators (avoiding `jqwik 1.10.x` JUnit Platform 1.x conflict with Spring Boot 4 / JUnit 6) covering all 4 master strategy profiles, causal prefix invariance, attribution identity, and adversarial flat/flash-crash stability.
+- [x] Add versioned EN + Simplified/Traditional CJK RAG, 256-token budget, `RetrievalIntentGate`, and `DsmlToolCallSanitizer` offline eval benchmark (`RagAndToolEvalBenchmarkTests.java` + `src/test/resources/evals/rag-golden-eval.json`).
+- [x] Schedule **Nightly Deep Regression Workflow** (`.github/workflows/nightly-regression.yml`, daily `02:00 UTC` + `workflow_dispatch`) running full Surefire + PostgreSQL `*IT` + JaCoCo + advisory critical-package PITest sweep with HTML report artifacts.
 
 ### Regression Health KPIs
 

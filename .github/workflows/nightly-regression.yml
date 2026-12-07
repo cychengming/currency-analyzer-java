@@ -1,0 +1,100 @@
+name: Nightly Deep Regression
+
+on:
+  schedule:
+    # Daily at 02:00 UTC
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-deep-regression
+  cancel-in-progress: false
+
+jobs:
+  deep-verify-and-postgres-it:
+    name: Full Verify + Quant Goldens + RAG Evals + PostgreSQL IT
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Run full Surefire + Failsafe PostgreSQL IT + JaCoCo
+        run: ./mvnw -B -ntp clean verify
+
+      - name: Upload JaCoCo and Surefire/Failsafe reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-verify-reports
+          path: |
+            target/site/jacoco/
+            target/surefire-reports/
+            target/failsafe-reports/
+          if-no-files-found: ignore
+
+  critical-packages-mutation:
+    name: Nightly Critical-Package PITest Sweep
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Run PITest across critical packages (advisory nightly report)
+        run: |
+          ./mvnw -B -ntp -Pmutation-diff test-compile org.pitest:pitest-maven:mutationCoverage \
+            -Dpitest.mutationThreshold=0 \
+            -Dpitest.failWhenNoMutations=false
+
+      - name: Publish nightly PITest summary
+        if: always()
+        shell: python3 {0}
+        run: |
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report_path = Path("target/pit-reports/mutations.xml")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if not report_path.exists() or not summary_path:
+              raise SystemExit(0)
+
+          root = ET.parse(report_path).getroot()
+          mutants = list(root.findall("mutation"))
+          total = len(mutants)
+          killed = sum(1 for m in mutants if m.attrib.get("status") in ("KILLED", "TIMED_OUT", "MEMORY_ERROR"))
+          survived = sum(1 for m in mutants if m.attrib.get("status") == "SURVIVED")
+          no_cov = sum(1 for m in mutants if m.attrib.get("status") == "NO_COVERAGE")
+          score = (100.0 * killed / total) if total else 100.0
+
+          lines = [
+              "### Nightly Critical-Package PITest Summary",
+              "",
+              f"- Total mutants: **{total}**",
+              f"- Killed: **{killed}** | Survived: **{survived}** | No coverage: **{no_cov}**",
+              f"- Overall critical-package mutation score: **{score:.1f}%**",
+          ]
+          with open(summary_path, "a", encoding="utf-8") as handle:
+              handle.write("\n".join(lines) + "\n")
+
+      - name: Upload nightly PITest HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-pitest-report
+          path: target/pit-reports/
+          if-no-files-found: ignore
