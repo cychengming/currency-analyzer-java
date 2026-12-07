@@ -73,7 +73,54 @@ public class UserAlertRuleService {
             .toList();
     }
 
+    public CreateRuleProposal previewCreateRule(long userId, RuleRequest request) {
+        return resolveCreateRule(userId, request).proposal();
+    }
+
+    public Optional<StatusChangeProposal> previewStatusUpdate(long userId, UUID ruleId, String requestedStatus) {
+        String targetStatus = normalizeEditableStatus(requestedStatus);
+        return repository.findRuleByIdForUser(ruleId, userId)
+            .map(rule -> new StatusChangeProposal(
+                rule.id(),
+                rule.pair(),
+                rule.nickname(),
+                rule.conditionType(),
+                rule.targetValue(),
+                rule.status(),
+                targetStatus
+            ));
+    }
+
     public AlertRuleView createRule(long userId, RuleRequest request) {
+        ResolvedCreate resolved = resolveCreateRule(userId, request);
+        CreateRuleProposal proposal = resolved.proposal();
+
+        Instant now = clock.instant();
+        AlertRule rule = new AlertRule(
+            UUID.randomUUID(),
+            userId,
+            proposal.pair(),
+            proposal.nickname(),
+            proposal.conditionType(),
+            proposal.targetValue(),
+            proposal.windowDays(),
+            proposal.maShortPeriod(),
+            proposal.maLongPeriod(),
+            proposal.signalType(),
+            proposal.frequency(),
+            proposal.cooldownSeconds(),
+            proposal.notifyEmail(),
+            UserAlertRuleRepository.STATUS_ARMED,
+            proposal.currentRate(),
+            null,
+            now,
+            now
+        );
+        repository.insertRule(rule);
+        return toView(rule, resolved.live(), now);
+    }
+
+    private ResolvedCreate resolveCreateRule(long userId, RuleRequest request) {
         if (request == null) {
             throw new IllegalArgumentException("Alert rule payload is required");
         }
@@ -94,14 +141,10 @@ public class UserAlertRuleService {
         boolean notifyEmail = request.notifyEmail() == null || request.notifyEmail();
         String nickname = normalizeNickname(request.nickname(), pair, conditionType);
 
-        Map<String, LiveRate> liveRates = safeLiveRates();
-        LiveRate live = liveRates.get(pair);
-        Double initialRate = live != null && live.rate() > 0 ? live.rate() : null;
+        LiveRate live = safeLiveRates().get(pair);
+        Double spotRate = live != null && live.rate() > 0 ? live.rate() : null;
 
-        Instant now = clock.instant();
-        AlertRule rule = new AlertRule(
-            UUID.randomUUID(),
-            userId,
+        CreateRuleProposal proposal = new CreateRuleProposal(
             pair,
             nickname,
             conditionType,
@@ -113,14 +156,12 @@ public class UserAlertRuleService {
             frequency,
             cooldownSeconds,
             notifyEmail,
-            UserAlertRuleRepository.STATUS_ARMED,
-            initialRate,
-            null,
-            now,
-            now
+            spotRate
         );
-        repository.insertRule(rule);
-        return toView(rule, live, now);
+        return new ResolvedCreate(proposal, live);
+    }
+
+    private record ResolvedCreate(CreateRuleProposal proposal, LiveRate live) {
     }
 
     public Optional<AlertRuleView> updateRule(long userId, UUID ruleId, RuleRequest request) {
@@ -506,6 +547,33 @@ public class UserAlertRuleService {
     public record UserAlertProfile(
         @JsonProperty("alert_email") String alertEmail,
         List<String> favorites
+    ) {
+    }
+
+    public record CreateRuleProposal(
+        String pair,
+        String nickname,
+        @JsonProperty("condition_type") String conditionType,
+        @JsonProperty("target_value") Double targetValue,
+        @JsonProperty("window_days") int windowDays,
+        @JsonProperty("ma_short_period") int maShortPeriod,
+        @JsonProperty("ma_long_period") int maLongPeriod,
+        @JsonProperty("signal_type") String signalType,
+        String frequency,
+        @JsonProperty("cooldown_seconds") int cooldownSeconds,
+        @JsonProperty("notify_email") boolean notifyEmail,
+        @JsonProperty("current_rate") Double currentRate
+    ) {
+    }
+
+    public record StatusChangeProposal(
+        @JsonProperty("rule_id") UUID ruleId,
+        String pair,
+        String nickname,
+        @JsonProperty("condition_type") String conditionType,
+        @JsonProperty("target_value") Double targetValue,
+        @JsonProperty("current_status") String currentStatus,
+        @JsonProperty("target_status") String targetStatus
     ) {
     }
 }

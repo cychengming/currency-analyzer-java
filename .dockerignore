@@ -9,3 +9,4 @@ docs
 compose.yaml
 Dockerfile
 .dockerignore
+monitoring

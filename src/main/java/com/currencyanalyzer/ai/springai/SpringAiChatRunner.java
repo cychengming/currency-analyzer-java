@@ -181,7 +181,8 @@ public class SpringAiChatRunner {
     }
 
     private static boolean lengthLimited(String finishReason) {
-        return finishReason != null && finishReason.equalsIgnoreCase("length");
+        return finishReason != null
+            && (finishReason.equalsIgnoreCase("length") || finishReason.equalsIgnoreCase("MAX_TOKENS"));
     }
 
     private void finishIncompleteAnswer(
@@ -274,6 +275,13 @@ public class SpringAiChatRunner {
             if (exception instanceof AiProviderException providerException) {
                 throw providerException;
             }
+            log.warn(
+                "AI provider {} failed for model {} ({}): {}",
+                providerName(activeModel),
+                activeModel,
+                exception.getClass().getSimpleName(),
+                safeErrorSummary(exception)
+            );
             throw new AiProviderException("Unable to communicate with " + providerName(activeModel), exception);
         }
         streamFilter.finish(clean -> emitVisible(clean, visibleText, listener));
@@ -286,10 +294,10 @@ public class SpringAiChatRunner {
         }
         List<AssistantMessage.ToolCall> calls = toolCalls.toList();
         if (calls.isEmpty() && DsmlToolCallSanitizer.containsDsml(rawText.toString())) {
-            calls = DsmlToolCallSanitizer.extractToolCalls(rawText.toString(), registeredToolNames());
+            calls = DsmlToolCallSanitizer.extractToolCalls(rawText.toString(), readOnlyRegisteredToolNames());
             if (!calls.isEmpty()) {
                 aiMetrics.recordDsmlRecovery(activeModel, calls.size());
-                log.warn("Recovered {} tool call(s) from leaked DeepSeek DSML text output.", calls.size());
+                log.warn("Recovered {} read-only tool call(s) from leaked DeepSeek DSML text output.", calls.size());
             }
         }
         if (calls.isEmpty()) {
@@ -415,10 +423,25 @@ public class SpringAiChatRunner {
         return builder.build();
     }
 
-    private Set<String> registeredToolNames() {
+    private Set<String> readOnlyRegisteredToolNames() {
         return toolCallbacks().stream()
             .map(callback -> callback.getToolDefinition().name())
+            .filter(name -> !com.currencyanalyzer.ai.tools.AssistantTools.CREATE_ALERT_RULE.equals(name)
+                && !com.currencyanalyzer.ai.tools.AssistantTools.UPDATE_ALERT_RULE_STATUS.equals(name))
             .collect(Collectors.toUnmodifiableSet());
+    }
+
+    private static String safeErrorSummary(Throwable throwable) {
+        Throwable cursor = throwable;
+        while (cursor.getCause() != null && cursor.getCause() != cursor) {
+            cursor = cursor.getCause();
+        }
+        String message = cursor.getMessage();
+        if (message == null || message.isBlank()) {
+            return cursor.getClass().getSimpleName();
+        }
+        String singleLine = message.replaceAll("\\s+", " ").trim();
+        return singleLine.length() <= 240 ? singleLine : singleLine.substring(0, 240) + "...";
     }
 
     private List<ToolCallback> toolCallbacks() {

@@ -109,6 +109,7 @@ public class RagChunkRetriever {
         List<RagChunk.RagSearchHit> vectorHits = vectorSearch(trimmed, candidateLimit);
         List<RagChunk.RagSearchHit> lexicalHits = lexicalSearch(trimmed, candidateLimit);
 
+        Map<ChunkKey, Double> rawScores = collectAdjustedRawScores(vectorHits, lexicalHits);
         List<RagChunk.RagSearchHit> fused;
         String mode;
         if (vectorHits.isEmpty() && lexicalHits.isEmpty()) {
@@ -128,10 +129,25 @@ public class RagChunkRetriever {
             mode = "hybrid";
         }
 
-        List<RagChunk.RagSearchHit> expanded = expandStrongDocuments(fused, limit);
-        List<RagChunk.RagSearchHit> results = filterAndLimit(expanded, limit);
+        List<RagChunk.RagSearchHit> expanded = expandStrongDocuments(fused, rawScores, limit);
+        List<RagChunk.RagSearchHit> results = filterAndLimit(expanded, rawScores, "hybrid".equals(mode), limit);
         aiMetrics.recordRagRetrieval(mode, results.size(), System.nanoTime() - startedAt);
         return results;
+    }
+
+    private static Map<ChunkKey, Double> collectAdjustedRawScores(
+        List<RagChunk.RagSearchHit> vectorHits,
+        List<RagChunk.RagSearchHit> lexicalHits
+    ) {
+        Map<ChunkKey, Double> rawScores = new HashMap<>();
+        for (RagChunk.RagSearchHit hit : vectorHits) {
+            double adjusted = adjustHitScore(hit.documentTitle(), hit.filename(), hit.content(), hit.score());
+            rawScores.merge(new ChunkKey(hit.documentId(), hit.chunkIndex()), adjusted, Math::max);
+        }
+        for (RagChunk.RagSearchHit hit : lexicalHits) {
+            rawScores.merge(new ChunkKey(hit.documentId(), hit.chunkIndex()), hit.score(), Math::max);
+        }
+        return rawScores;
     }
 
     public List<KnowledgeNote> retrieveAsNotes(String query, int maxNotes) {
@@ -260,16 +276,21 @@ public class RagChunkRetriever {
      */
     private List<RagChunk.RagSearchHit> expandStrongDocuments(
         List<RagChunk.RagSearchHit> ranked,
+        Map<ChunkKey, Double> rawScores,
         int limit
     ) {
         if (ranked.isEmpty()) {
             return ranked;
         }
         Map<UUID, Double> strongDocScores = new HashMap<>();
+        Map<UUID, Double> strongDocRawScores = new HashMap<>();
         for (RagChunk.RagSearchHit hit : ranked) {
-            if (hit.score() >= STRONG_MATCH_THRESHOLD && !isChangelogLike(hit.documentTitle(), hit.filename())) {
-                if (hit.chunkIndex() <= 1 || hit.score() >= 0.80) {
+            double rawScore = rawScores.getOrDefault(new ChunkKey(hit.documentId(), hit.chunkIndex()), 0.0);
+            double effectiveScore = Math.max(hit.score(), rawScore);
+            if (effectiveScore >= STRONG_MATCH_THRESHOLD && !isChangelogLike(hit.documentTitle(), hit.filename())) {
+                if (hit.chunkIndex() <= 1 || effectiveScore >= 0.80) {
                     strongDocScores.merge(hit.documentId(), hit.score(), Math::max);
+                    strongDocRawScores.merge(hit.documentId(), effectiveScore, Math::max);
                 }
             }
         }
@@ -291,8 +312,8 @@ public class RagChunkRetriever {
         int maxSiblingsPerDoc = Math.max(1, limit - 1);
         Map<UUID, Integer> addedPerDoc = new HashMap<>();
         for (RagDocumentRepository.ReadyChunk chunk : siblingChunks) {
-            Double parentScore = strongDocScores.get(chunk.documentId());
-            if (parentScore == null) {
+            Double parentRankedScore = strongDocScores.get(chunk.documentId());
+            if (parentRankedScore == null) {
                 continue;
             }
             ChunkKey key = new ChunkKey(chunk.documentId(), chunk.chunkIndex());
@@ -307,7 +328,16 @@ public class RagChunkRetriever {
             if (alreadyAdded >= maxSiblingsPerDoc) {
                 continue;
             }
-            double siblingScore = Math.max(similarityThreshold, parentScore - 0.08 - (alreadyAdded * 0.02));
+            double parentEffective = strongDocRawScores.getOrDefault(chunk.documentId(), parentRankedScore);
+            double siblingScore = Math.max(
+                0.01,
+                Math.min(parentRankedScore - 0.005 * (alreadyAdded + 1), parentRankedScore - 0.08 - (alreadyAdded * 0.02))
+            );
+            if (parentRankedScore < similarityThreshold + 0.08) {
+                siblingScore = Math.max(0.01, parentRankedScore - 0.005 * (alreadyAdded + 1));
+            }
+            double siblingRawScore = Math.max(similarityThreshold, parentEffective - 0.08 - (alreadyAdded * 0.02));
+            rawScores.merge(key, siblingRawScore, Math::max);
             byKey.put(key, new RagChunk.RagSearchHit(
                 chunk.documentId(),
                 chunk.documentTitle(),
@@ -407,7 +437,12 @@ public class RagChunkRetriever {
         return List.copyOf(scored);
     }
 
-    private List<RagChunk.RagSearchHit> filterAndLimit(List<RagChunk.RagSearchHit> hits, int limit) {
+    private List<RagChunk.RagSearchHit> filterAndLimit(
+        List<RagChunk.RagSearchHit> hits,
+        Map<ChunkKey, Double> rawScores,
+        boolean hybridMode,
+        int limit
+    ) {
         if (hits.isEmpty()) {
             return List.of();
         }
@@ -418,8 +453,14 @@ public class RagChunkRetriever {
 
         List<RagChunk.RagSearchHit> filtered = new ArrayList<>();
         for (RagChunk.RagSearchHit hit : hits) {
-            if (hit.score() < floor) {
-                break;
+            double rawScore = rawScores.getOrDefault(new ChunkKey(hit.documentId(), hit.chunkIndex()), 0.0);
+            boolean passesFloor = hit.score() >= floor;
+            boolean passesRawHybridGate = hybridMode && rawScore >= similarityThreshold;
+            if (!passesFloor && !passesRawHybridGate) {
+                if (!hybridMode) {
+                    break;
+                }
+                continue;
             }
             filtered.add(hit);
             if (filtered.size() >= limit) {

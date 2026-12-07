@@ -73,13 +73,17 @@ public final class RetrievalQueryRewriter {
     }
 
     private static String cap(String prior, String question) {
-        String suffix = "\n" + question;
-        if (suffix.length() >= MAX_QUERY_CHARS) {
-            return question.substring(0, MAX_QUERY_CHARS);
+        // Place the latest question first so right-truncating embedding models (e.g., 256-token MiniLM)
+        // never drop the active user query behind verbose prior history.
+        if (question.length() >= MAX_QUERY_CHARS) {
+            return question.substring(0, MAX_QUERY_CHARS).strip();
         }
-        int room = MAX_QUERY_CHARS - suffix.length();
-        String head = prior.length() <= room ? prior : prior.substring(prior.length() - room);
-        return (head + suffix).strip();
+        int room = MAX_QUERY_CHARS - question.length() - 1;
+        if (room <= 0 || prior == null || prior.isBlank()) {
+            return question;
+        }
+        String context = prior.length() <= room ? prior : prior.substring(0, room);
+        return (question + "\n" + context).strip();
     }
 
     private static String singleLine(String text, int maxChars) {

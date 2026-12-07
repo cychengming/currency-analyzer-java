@@ -297,19 +297,39 @@ public class TextDocumentParser implements DocumentParser {
         return maxEnd;
     }
 
+    private static final int UNITS_PER_TOKEN = 4;
+
     static int estimateTokens(String text) {
-        return text == null || text.isEmpty() ? 0 : text.codePointCount(0, text.length());
+        if (text == null || text.isEmpty()) {
+            return 0;
+        }
+        int units = 0;
+        int index = 0;
+        int len = text.length();
+        while (index < len) {
+            int codePoint = text.codePointAt(index);
+            units += tokenUnits(codePoint);
+            index += Character.charCount(codePoint);
+        }
+        return (units + UNITS_PER_TOKEN - 1) / UNITS_PER_TOKEN;
     }
 
     static String takeTokens(String text, int budget) {
         if (text == null || text.isEmpty() || budget <= 0) {
             return "";
         }
-        int count = 0;
+        int budgetUnits = budget * UNITS_PER_TOKEN;
+        int usedUnits = 0;
         int end = 0;
-        while (end < text.length() && count < budget) {
-            end += Character.charCount(text.codePointAt(end));
-            count++;
+        int len = text.length();
+        while (end < len) {
+            int codePoint = text.codePointAt(end);
+            int unit = tokenUnits(codePoint);
+            if (usedUnits + unit > budgetUnits && end > 0) {
+                break;
+            }
+            usedUnits += unit;
+            end += Character.charCount(codePoint);
         }
         return text.substring(0, end);
     }
@@ -326,17 +346,23 @@ public class TextDocumentParser implements DocumentParser {
         return c >= 0x2E80 ? 2 : 1;
     }
 
+    private static int tokenUnits(int codePoint) {
+        return codePoint >= 0x2E80 ? UNITS_PER_TOKEN : 1;
+    }
+
     private static int indexAtBudget(String text, int start, int budget) {
-        int used = 0;
+        int budgetUnits = budget * UNITS_PER_TOKEN;
+        int usedUnits = 0;
         int index = start;
         int len = text.length();
         while (index < len) {
-            int chars = Character.charCount(text.codePointAt(index));
-            if (used + 1 > budget && index > start) {
+            int codePoint = text.codePointAt(index);
+            int unit = tokenUnits(codePoint);
+            if (usedUnits + unit > budgetUnits && index > start) {
                 break;
             }
-            used++;
-            index += chars;
+            usedUnits += unit;
+            index += Character.charCount(codePoint);
         }
         return index;
     }
@@ -345,11 +371,17 @@ public class TextDocumentParser implements DocumentParser {
         if (overlapBudget <= 0) {
             return end;
         }
-        int used = 0;
+        int budgetUnits = overlapBudget * UNITS_PER_TOKEN;
+        int usedUnits = 0;
         int index = end;
-        while (index > minStart + 1 && used < overlapBudget) {
-            index = Character.offsetByCodePoints(text, index, -1);
-            used++;
+        while (index > minStart + 1 && usedUnits < budgetUnits) {
+            int prev = Character.offsetByCodePoints(text, index, -1);
+            int unit = tokenUnits(text.codePointAt(prev));
+            if (usedUnits + unit > budgetUnits && index < end) {
+                break;
+            }
+            usedUnits += unit;
+            index = prev;
         }
         return Math.max(minStart + 1, index);
     }

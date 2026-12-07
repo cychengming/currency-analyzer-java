@@ -76,4 +76,21 @@ class ToolResultSummarizerTests {
         );
         assertTrue(oversizedField.length() <= 500);
     }
+
+    @Test
+    void preservesAlertConfirmationProposalForUiActionCard() throws Exception {
+        String draftJson = ToolResultSummarizer.summarize(
+            "create_alert_rule",
+            "{\"confirmation_required\":true,\"created\":false,\"action\":\"create_alert_rule\","
+                + "\"proposal\":{\"pair\":\"EUR/USD\",\"nickname\":\"EUR breakout\",\"condition_type\":\"cross_above\","
+                + "\"target_value\":1.12,\"frequency\":\"RECURRING\",\"notify_email\":true,\"current_rate\":1.10}}"
+        );
+        JsonNode summary = objectMapper.readTree(draftJson);
+        assertEquals("ok", summary.path("status").asText());
+        assertTrue(summary.path("confirmation_required").asBoolean());
+        assertEquals("create_alert_rule", summary.path("action").asText());
+        assertEquals("EUR/USD", summary.path("proposal").path("pair").asText());
+        assertEquals(1.12, summary.path("proposal").path("target_value").asDouble(), 1e-9);
+        assertTrue(summary.path("proposal").path("notify_email").asBoolean());
+    }
 }

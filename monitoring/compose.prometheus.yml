@@ -1,0 +1,40 @@
+services:
+  prometheus-cloudrun:
+    image: prom/prometheus:latest
+    container_name: currency-analyzer-java-prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+      - "--web.enable-lifecycle"
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9091}:9090"
+    volumes:
+      - ./prometheus-cloudrun.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_cloudrun_data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Keep "no" so Docker Desktop does not auto-restart and keep Cloud Run warm after a reboot.
+    restart: "no"
+
+  grafana-cloudrun:
+    image: grafana/grafana:latest
+    container_name: currency-analyzer-java-grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_USERS_DEFAULT_THEME: dark
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/currency-analyzer-cloudrun.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_cloudrun_data:/var/lib/grafana
+    depends_on:
+      - prometheus-cloudrun
+    restart: "no"
+
+volumes:
+  prometheus_cloudrun_data:
+  grafana_cloudrun_data:

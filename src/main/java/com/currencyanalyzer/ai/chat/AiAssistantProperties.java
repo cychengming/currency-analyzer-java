@@ -92,7 +92,7 @@ public class AiAssistantProperties {
     public static class DeepSeek {
         private String apiKey = "";
         private String flashModel = "deepseek-flash";
-        private String proModel = "deepseek-pro";
+        private String proModel = "deepseek-v4-pro";
 
         public String getApiKey() {
             return apiKey;
@@ -115,7 +115,7 @@ public class AiAssistantProperties {
         }
 
         public void setProModel(String proModel) {
-            this.proModel = proModel == null || proModel.isBlank() ? "deepseek-pro" : proModel.trim();
+            this.proModel = proModel == null || proModel.isBlank() ? "deepseek-v4-pro" : proModel.trim();
         }
     }
 

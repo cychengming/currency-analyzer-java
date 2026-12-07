@@ -111,7 +111,11 @@ public class SpringAiMarketTools {
         @ToolParam(description = "Target price for cross_above/cross_below, or % move for pct_move", required = false) Double targetValue,
         @ToolParam(description = "Optional short label for the alert rule", required = false) String nickname,
         @ToolParam(description = "Lookback window in days for pct_move (1 to 365)", required = false) Integer windowDays,
+        @ToolParam(description = "Short moving-average period for ma_crossover (2 to 200)", required = false) Integer maShortPeriod,
+        @ToolParam(description = "Long moving-average period for ma_crossover (5 to 400)", required = false) Integer maLongPeriod,
+        @ToolParam(description = "Signal type for ma_crossover: both, golden_cross, or death_cross", required = false) String signalType,
         @ToolParam(description = "ONCE (default) or RECURRING", required = false) String frequency,
+        @ToolParam(description = "Minimum seconds between repeated notifications (300 to 604800)", required = false) Integer cooldownSeconds,
         @ToolParam(description = "Whether to send email when triggered (default true)", required = false) Boolean notifyEmail
     ) {
         return invoke(
@@ -122,7 +126,11 @@ public class SpringAiMarketTools {
                 "target_value", targetValue,
                 "nickname", nickname,
                 "window_days", windowDays,
+                "ma_short_period", maShortPeriod,
+                "ma_long_period", maLongPeriod,
+                "signal_type", signalType,
                 "frequency", frequency,
+                "cooldown_seconds", cooldownSeconds,
                 "notify_email", notifyEmail
             )
         );

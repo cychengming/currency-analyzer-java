@@ -122,7 +122,7 @@ All configuration lives in `src/main/resources/application.yml`:
 | Category | Key Environment Variables | Default (Local) |
 |---|---|---|
 | **AskAI & DeepSeek** | `AI_ASSISTANT_ENABLED`, `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL`, `AI_DAILY_REQUEST_LIMIT`, `AI_DAILY_TOKEN_LIMIT`, `AI_DAILY_GLOBAL_COST_LIMIT_USD` | `false`, empty, `deepseek-flash`, `0` (unlimited locally) |
-| **AskAI models** | `DEEPSEEK_FLASH_MODEL`, `DEEPSEEK_PRO_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL` | Flash follows `DEEPSEEK_MODEL` (`deepseek-flash`), `deepseek-pro`, empty, `gemini-2.5-flash`. The chat picker stores the choice on each conversation. |
+| **AskAI models** | `DEEPSEEK_FLASH_MODEL`, `DEEPSEEK_PRO_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL` | Flash follows `DEEPSEEK_MODEL` (`deepseek-flash`), `deepseek-v4-pro`, empty, `gemini-2.5-flash`. The chat picker stores the choice on each conversation. |
 | **RAG & Storage** | `RAG_ENABLED`, `STORAGE_PROVIDER`, `GCP_STORAGE_BUCKET`, `GCP_STORAGE_PREFIX`, `RAG_SYNC_ON_STARTUP`, `RAG_ADMIN_USERS`, `AI_KNOWLEDGE_RETRIEVAL` | `true`, `gcs`, `currency-analyze`, `knowledge`, `true`, empty, `vector` |
 | **Embeddings Cache** | `AI_EMBEDDING_MODEL_URI`, `AI_EMBEDDING_TOKENIZER_URI`, `AI_EMBEDDING_CACHE` | HuggingFace MiniLM quantized ONNX -> `~/.cache/currency-analyzer/embeddings` |
 | **MCP Client** | `MCP_CLIENT_ENABLED`, `MCP_CLIENT_INITIALIZED`, `APP_MCP_CLIENT_ENABLED`, `APP_MCP_COINGECKO_ENABLED` | `false`, `false`, `false`, `false` |
