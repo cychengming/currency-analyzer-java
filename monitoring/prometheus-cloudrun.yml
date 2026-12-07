@@ -1,0 +1,18 @@
+global:
+  scrape_interval: 60s
+  scrape_timeout: 25s
+
+scrape_configs:
+  - job_name: currency-analyzer-java-cloudrun
+    scheme: https
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - currency-analyzer-java-921112761651.us-west1.run.app
+        labels:
+          env: cloud-run
+          service: currency-analyzer-java
+    # If your network requires a local HTTP proxy to reach *.run.app:
+    # - In Docker Desktop on Windows: http://host.docker.internal:<proxy-port>
+    # - Native prometheus.exe on Windows: http://127.0.0.1:<proxy-port>
+    # proxy_url: http://host.docker.internal:7890

@@ -97,7 +97,7 @@ app:
       base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
       api-key: ${DEEPSEEK_API_KEY:}
       flash-model: ${DEEPSEEK_FLASH_MODEL:${DEEPSEEK_MODEL:deepseek-flash}}
-      pro-model: ${DEEPSEEK_PRO_MODEL:deepseek-pro}
+      pro-model: ${DEEPSEEK_PRO_MODEL:deepseek-v4-pro}
     gemini:
       api-key: ${GEMINI_API_KEY:}
       model: ${GEMINI_MODEL:gemini-2.5-flash}

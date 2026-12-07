@@ -66,13 +66,31 @@ class TextDocumentParserTests {
 
     @Test
     void splitsLongPlainTextWithOverlap() {
-        String text = ("Central bank divergence drives multi-month currency trends. ").repeat(12);
+        String text = ("Central bank divergence drives multi-month currency trends across G10 FX markets. ").repeat(24);
 
         DocumentParser.ParsedDocument parsed = parser.parse("macro.txt", text.getBytes(StandardCharsets.UTF_8), "Macro Notes");
 
         assertEquals("Macro Notes", parsed.title());
         assertTrue(parsed.chunks().size() >= 3);
-        assertTrue(parsed.chunks().stream().allMatch(chunk -> chunk.content().length() <= 200));
+        assertTrue(parsed.chunks().stream().allMatch(chunk ->
+            TextDocumentParser.estimateTokens(chunk.content()) <= TextDocumentParser.MAX_CHUNK_TOKENS
+        ));
+    }
+
+    @Test
+    void keepsCohesiveEnglishParagraphIntactWithinWeightedTokenBudget() {
+        TextDocumentParser prodParser = new TextDocumentParser(155, 28, 50);
+        String paragraph = "Volatility-targeted position sizing scales FX notional inversely with realized volatility "
+            + "so every currency pair contributes a balanced risk budget across carry and trend sleeves. "
+            + "When central bank policy rates diverge and spot breaks above its 20-day Donchian channel, "
+            + "an inertia rebalance buffer reduces unnecessary turnover and spread drag.";
+
+        DocumentParser.ParsedDocument parsed = prodParser.parse("strategy.md", paragraph.getBytes(StandardCharsets.UTF_8), "FX Strategy");
+
+        assertEquals(1, parsed.chunks().size(), "380-char English paragraph (~95 tokens) should not fragment into multiple chunks");
+        assertTrue(TextDocumentParser.estimateTokens(parsed.chunks().getFirst().content()) <= TextDocumentParser.MAX_CHUNK_TOKENS);
+        String lead = RagIngestionService.extractDocumentLead(parsed.chunks());
+        assertTrue(lead.length() >= 80, () -> "English document lead should use weighted token budget, got: " + lead);
     }
 
     @Test
@@ -101,12 +119,13 @@ class TextDocumentParserTests {
 
     @Test
     void handlesBomCodeFencesAndBreakPoints() {
+        TextDocumentParser tightParser = new TextDocumentParser(40, 8, 50);
         String mdWithBomAndFence = "\uFEFF# Top Guide\n\n```python\n# not a heading\nx = 1\n```\n\n"
             + "Paragraph one has enough detail to exceed the split limit cleanly.\n\n"
             + "Paragraph two also contains sentences. Second sentence here! Third sentence here?\n"
             + "SingleLineWithoutSpaces".repeat(12);
 
-        DocumentParser.ParsedDocument parsed = parser.parse("folder/guide.markdown", mdWithBomAndFence.getBytes(StandardCharsets.UTF_8), null);
+        DocumentParser.ParsedDocument parsed = tightParser.parse("folder/guide.markdown", mdWithBomAndFence.getBytes(StandardCharsets.UTF_8), null);
         assertEquals("Top Guide", parsed.title());
         assertTrue(parsed.chunks().size() >= 3);
         assertEquals("text/markdown; charset=utf-8", parser.inferContentType("guide.markdown"));

@@ -16,6 +16,7 @@ public final class ToolResultSummarizer {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final int MAX_SUMMARY_CHARS = 500;
+    private static final int MAX_CONFIRMATION_SUMMARY_CHARS = 900;
     private static final int MAX_ERROR_CHARS = 160;
     private static final List<String> SCALAR_FIELDS = List.of(
         "pair",
@@ -23,6 +24,8 @@ public final class ToolResultSummarizer {
         "days",
         "direction",
         "entry_source",
+        "confirmation_required",
+        "action",
         "created",
         "updated",
         "count",
@@ -33,6 +36,23 @@ public final class ToolResultSummarizer {
         "server",
         "untrusted",
         "truncated"
+    );
+    private static final List<String> PROPOSAL_FIELDS = List.of(
+        "rule_id",
+        "pair",
+        "nickname",
+        "condition_type",
+        "target_value",
+        "window_days",
+        "ma_short_period",
+        "ma_long_period",
+        "signal_type",
+        "frequency",
+        "cooldown_seconds",
+        "notify_email",
+        "current_rate",
+        "current_status",
+        "target_status"
     );
 
     private ToolResultSummarizer() {
@@ -91,6 +111,29 @@ public final class ToolResultSummarizer {
             putTextIfPresent(rule, "condition_type", summary, "condition_type");
             putTextIfPresent(rule, "status", summary, "rule_status");
         }
+        JsonNode proposal = root.get("proposal");
+        if (proposal != null && proposal.isObject() && root.path("confirmation_required").asBoolean(false)) {
+            Map<String, Object> compactProposal = new LinkedHashMap<>();
+            for (String field : PROPOSAL_FIELDS) {
+                JsonNode value = proposal.get(field);
+                if (value == null || value.isNull() || !value.isValueNode()) {
+                    continue;
+                }
+                if (value.isBoolean()) {
+                    compactProposal.put(field, value.booleanValue());
+                } else if (value.isNumber()) {
+                    compactProposal.put(field, value.numberValue());
+                } else {
+                    String text = value.asText("");
+                    if (!text.isEmpty()) {
+                        compactProposal.put(field, truncate(text, 120));
+                    }
+                }
+            }
+            if (!compactProposal.isEmpty()) {
+                summary.put("proposal", compactProposal);
+            }
+        }
         JsonNode comparison = root.get("comparison");
         if (comparison != null && comparison.isObject()) {
             JsonNode overlapping = comparison.get("overlapping_dates");
@@ -126,9 +169,12 @@ public final class ToolResultSummarizer {
     }
 
     private static String encodeBounded(Map<String, Object> summary) {
+        int limit = Boolean.TRUE.equals(summary.get("confirmation_required"))
+            ? MAX_CONFIRMATION_SUMMARY_CHARS
+            : MAX_SUMMARY_CHARS;
         try {
             String json = OBJECT_MAPPER.writeValueAsString(summary);
-            if (json.length() <= MAX_SUMMARY_CHARS) {
+            if (json.length() <= limit) {
                 return json;
             }
             return encodeFallback(String.valueOf(summary.getOrDefault("status", "ok")), null);

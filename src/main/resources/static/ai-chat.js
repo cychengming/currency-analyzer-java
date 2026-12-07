@@ -53,12 +53,12 @@
             activeLabel: 'Checking alert inbox'
         },
         create_alert_rule: {
-            title: 'Create Alert Rule',
-            activeLabel: 'Creating alert rule'
+            title: 'Draft Alert Rule',
+            activeLabel: 'Preparing alert rule draft'
         },
         update_alert_rule_status: {
-            title: 'Update Alert Rule',
-            activeLabel: 'Updating alert rule'
+            title: 'Draft Alert Update',
+            activeLabel: 'Preparing alert status update'
         },
         get_settings: {
             title: 'Risk Settings',
@@ -1003,6 +1003,7 @@
             if (stepElement) {
                 updateToolStepCompletion(stepElement, payload);
             }
+            maybeAppendConfirmationCard(elements.actionsContainer, payload.summary, payload.tool);
             const anyRunning = stepElements.some(el => el.dataset.status === 'running');
             if (!anyRunning && !hasAnswerStarted) {
                 elements.activityLabel.textContent = 'Synthesizing results...';
@@ -1320,6 +1321,7 @@
         if (summary.rule_status) hints.push(`Rule ${summary.rule_status}`);
         if (summary.count != null) hints.push(`${summary.count} results`);
         if (summary.unread_count != null) hints.push(`${summary.unread_count} unread`);
+        if (summary.confirmation_required === true) hints.push('Awaiting confirmation');
         if (summary.created === true) hints.push('Created');
         if (summary.updated === true) hints.push('Updated');
         if (summary.source === 'external_mcp' && summary.server) {
@@ -1452,7 +1454,7 @@
 
         const elements = buildAssistantMessageElements(content, reasoning, toolCalls, isLive);
         elements.message = message;
-        message.append(elements.activityCard, elements.answerElement);
+        message.append(elements.activityCard, elements.answerElement, elements.actionsContainer);
         document.getElementById('aiChatMessages').append(message);
         scrollMessagesToBottom();
         return elements;
@@ -1526,6 +1528,13 @@
             renderAssistantMarkdown(answerElement, content);
         }
 
+        const actionsContainer = document.createElement('div');
+        actionsContainer.className = 'ai-action-confirm-list';
+        actionsContainer.hidden = true;
+        normalizedTools.forEach(call => {
+            maybeAppendConfirmationCard(actionsContainer, call.summary, call.tool);
+        });
+
         return {
             activityCard,
             activityLabel,
@@ -1533,8 +1542,235 @@
             toolChain,
             reasoningSection,
             thoughtBody,
-            answerElement
+            answerElement,
+            actionsContainer
         };
+    }
+
+    function maybeAppendConfirmationCard(container, rawSummary, toolName) {
+        if (!container) return;
+        const summary = parseJsonObject(rawSummary);
+        if (!summary || summary.confirmation_required !== true || !summary.proposal) {
+            return;
+        }
+        const action = summary.action || toolName || '';
+        if (action !== 'create_alert_rule' && action !== 'update_alert_rule_status') {
+            return;
+        }
+        const proposal = summary.proposal;
+        const storageKey = buildConfirmationStorageKey(action, proposal);
+        if ([...container.children].some(child => child.dataset.confirmKey === storageKey)) {
+            return;
+        }
+
+        const card = document.createElement('div');
+        card.className = 'ai-action-confirm-card';
+        card.dataset.confirmKey = storageKey;
+
+        const header = document.createElement('div');
+        header.className = 'ai-action-confirm-header';
+
+        const badge = document.createElement('span');
+        badge.className = 'ai-action-confirm-badge';
+        badge.textContent = 'Confirmation Required';
+
+        const heading = document.createElement('span');
+        heading.className = 'ai-action-confirm-title';
+        heading.textContent = action === 'create_alert_rule'
+            ? 'Create Personal Alert Rule'
+            : 'Update Alert Rule Status';
+        header.append(badge, heading);
+
+        const details = document.createElement('dl');
+        details.className = 'ai-action-confirm-details';
+        buildProposalRows(action, proposal).forEach(({ label, value }) => {
+            const dt = document.createElement('dt');
+            dt.textContent = label;
+            const dd = document.createElement('dd');
+            dd.textContent = value;
+            details.append(dt, dd);
+        });
+
+        const errorLine = document.createElement('div');
+        errorLine.className = 'ai-action-confirm-error';
+        errorLine.hidden = true;
+
+        const footer = document.createElement('div');
+        footer.className = 'ai-action-confirm-footer';
+
+        const remembered = readConfirmationState(storageKey);
+        if (remembered) {
+            applyConfirmationOutcome(card, footer, remembered);
+        } else {
+            const confirmBtn = document.createElement('button');
+            confirmBtn.type = 'button';
+            confirmBtn.className = 'ai-pill-btn ai-pill-btn-primary';
+            confirmBtn.textContent = action === 'create_alert_rule'
+                ? 'Confirm & Create'
+                : 'Confirm Update';
+
+            const dismissBtn = document.createElement('button');
+            dismissBtn.type = 'button';
+            dismissBtn.className = 'ai-pill-btn';
+            dismissBtn.textContent = 'Dismiss';
+
+            confirmBtn.addEventListener('click', async () => {
+                confirmBtn.disabled = true;
+                dismissBtn.disabled = true;
+                confirmBtn.textContent = 'Saving...';
+                errorLine.hidden = true;
+                try {
+                    const response = await executeConfirmedAlertAction(action, proposal);
+                    if (!response.ok) {
+                        const message = await describeRequestFailure(response, 'Unable to save alert rule change.');
+                        errorLine.textContent = message;
+                        errorLine.hidden = false;
+                        confirmBtn.disabled = false;
+                        dismissBtn.disabled = false;
+                        confirmBtn.textContent = action === 'create_alert_rule'
+                            ? 'Confirm & Create'
+                            : 'Confirm Update';
+                        return;
+                    }
+                    const outcome = action === 'create_alert_rule' ? 'created' : 'updated';
+                    writeConfirmationState(storageKey, outcome);
+                    applyConfirmationOutcome(card, footer, outcome);
+                    if (typeof showToast === 'function') {
+                        showToast(
+                            outcome === 'created' ? 'Alert rule created' : 'Alert rule updated',
+                            'success'
+                        );
+                    }
+                    if (typeof refreshAlertsV2 === 'function') {
+                        refreshAlertsV2();
+                    }
+                } catch (error) {
+                    errorLine.textContent = error.message || 'Unable to save alert rule change.';
+                    errorLine.hidden = false;
+                    confirmBtn.disabled = false;
+                    dismissBtn.disabled = false;
+                    confirmBtn.textContent = action === 'create_alert_rule'
+                        ? 'Confirm & Create'
+                        : 'Confirm Update';
+                }
+            });
+
+            dismissBtn.addEventListener('click', () => {
+                writeConfirmationState(storageKey, 'dismissed');
+                applyConfirmationOutcome(card, footer, 'dismissed');
+            });
+
+            footer.append(confirmBtn, dismissBtn);
+        }
+
+        card.append(header, details, errorLine, footer);
+        container.append(card);
+        container.hidden = false;
+    }
+
+    async function executeConfirmedAlertAction(action, proposal) {
+        if (action === 'create_alert_rule') {
+            const payload = {
+                pair: proposal.pair,
+                nickname: proposal.nickname,
+                condition_type: proposal.condition_type,
+                target_value: proposal.target_value,
+                window_days: proposal.window_days,
+                ma_short_period: proposal.ma_short_period,
+                ma_long_period: proposal.ma_long_period,
+                signal_type: proposal.signal_type,
+                frequency: proposal.frequency,
+                cooldown_seconds: proposal.cooldown_seconds,
+                notify_email: proposal.notify_email
+            };
+            return authenticatedRequest('/api/alert-rules', {
+                method: 'POST',
+                body: JSON.stringify(payload)
+            });
+        }
+        return authenticatedRequest(`/api/alert-rules/${encodeURIComponent(proposal.rule_id)}`, {
+            method: 'PUT',
+            body: JSON.stringify({ status: proposal.target_status })
+        });
+    }
+
+    function buildProposalRows(action, proposal) {
+        const rows = [];
+        if (proposal.pair) rows.push({ label: 'Pair', value: String(proposal.pair) });
+        if (proposal.nickname) rows.push({ label: 'Label', value: String(proposal.nickname) });
+        if (action === 'create_alert_rule') {
+            rows.push({ label: 'Condition', value: formatAlertCondition(proposal) });
+            if (proposal.current_rate != null && Number.isFinite(Number(proposal.current_rate))) {
+                rows.push({
+                    label: 'Current Spot',
+                    value: Number(proposal.current_rate).toLocaleString('en-US', { maximumFractionDigits: 6 })
+                });
+            }
+            if (proposal.frequency) rows.push({ label: 'Frequency', value: String(proposal.frequency) });
+            rows.push({ label: 'Email Alert', value: proposal.notify_email === false ? 'Off' : 'On' });
+        } else {
+            if (proposal.condition_type) {
+                rows.push({ label: 'Condition', value: formatAlertCondition(proposal) });
+            }
+            rows.push({
+                label: 'Status Change',
+                value: `${proposal.current_status || 'CURRENT'} -> ${proposal.target_status || ''}`
+            });
+        }
+        return rows;
+    }
+
+    function formatAlertCondition(proposal) {
+        const type = String(proposal.condition_type || '');
+        const target = proposal.target_value;
+        if (type === 'cross_above') return `Cross Above ${target}`;
+        if (type === 'cross_below') return `Cross Below ${target}`;
+        if (type === 'pct_move') {
+            const days = proposal.window_days ? ` (${proposal.window_days}d)` : '';
+            return `±${target}% Move${days}`;
+        }
+        if (type === 'ma_crossover') {
+            const shortMa = proposal.ma_short_period || 20;
+            const longMa = proposal.ma_long_period || 50;
+            const signal = proposal.signal_type || 'both';
+            return `MA ${shortMa}/${longMa} Crossover (${signal})`;
+        }
+        return type || 'Alert condition';
+    }
+
+    function applyConfirmationOutcome(card, footer, outcome) {
+        card.dataset.outcome = outcome;
+        footer.replaceChildren();
+        const status = document.createElement('span');
+        status.className = `ai-action-confirm-status is-${outcome}`;
+        if (outcome === 'created') {
+            status.textContent = '✓ Alert rule created';
+        } else if (outcome === 'updated') {
+            status.textContent = '✓ Alert rule updated';
+        } else {
+            status.textContent = 'Dismissed — no changes saved';
+        }
+        footer.append(status);
+    }
+
+    function buildConfirmationStorageKey(action, proposal) {
+        return `ai-confirm:${state.conversationId || 'live'}:${action}:${JSON.stringify(proposal)}`;
+    }
+
+    function readConfirmationState(key) {
+        try {
+            return sessionStorage.getItem(key);
+        } catch {
+            return null;
+        }
+    }
+
+    function writeConfirmationState(key, value) {
+        try {
+            sessionStorage.setItem(key, value);
+        } catch {
+            // Ignore storage quota or private-mode restrictions.
+        }
     }
 
     function renderAssistantMarkdown(container, markdownText) {

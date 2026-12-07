@@ -48,7 +48,7 @@ class AssistantModelCatalogTests {
 
         assertEquals(AssistantModelCatalog.DEEPSEEK_FLASH, catalog.resolveChoiceOrDefault(" ").choiceId());
         assertEquals("deepseek-flash", catalog.defaultChoice().apiModel());
-        assertEquals("deepseek-pro", catalog.requireChoice("deepseek-pro").apiModel());
+        assertEquals("deepseek-v4-pro", catalog.requireChoice("deepseek-pro").apiModel());
         assertEquals("gemini-2.5-flash", catalog.requireChoice("gemini").apiModel());
         IllegalArgumentException unknown = assertThrows(
             IllegalArgumentException.class,
@@ -64,11 +64,14 @@ class AssistantModelCatalogTests {
         assertEquals(AssistantModelCatalog.DEEPSEEK_FLASH, catalog.resolveChoiceOrDefault(null).choiceId());
         assertEquals(AssistantModelCatalog.DEEPSEEK_FLASH, catalog.resolveStored(null, null).choiceId());
         assertEquals(AssistantModelCatalog.DEEPSEEK_FLASH, catalog.resolveStored("deepseek", " ").choiceId());
-        assertEquals("deepseek-pro", catalog.resolveStored("deepseek", "deepseek-pro").apiModel());
+        assertEquals("deepseek-v4-pro", catalog.resolveStored("deepseek", "deepseek-pro").apiModel());
+        assertEquals("deepseek-v4-pro", catalog.resolveStored("deepseek", "deepseek-v4-pro").apiModel());
+        assertEquals(AssistantModelCatalog.DEEPSEEK_PRO, catalog.resolveStored("deepseek", "deepseek-v4-pro").choiceId());
         assertEquals("gemini-2.5-flash", catalog.resolveStored("gemini", "gemini").apiModel());
         assertEquals(AssistantModelCatalog.DEEPSEEK_FLASH, catalog.resolveRequestModel(null).choiceId());
         assertEquals(AssistantModelCatalog.DEEPSEEK_FLASH, catalog.resolveRequestModel(" deepseek-flash ").choiceId());
-        assertEquals("deepseek-pro", catalog.resolveRequestModel("deepseek-pro").apiModel());
+        assertEquals("deepseek-v4-pro", catalog.resolveRequestModel("deepseek-pro").apiModel());
+        assertEquals("deepseek-v4-pro", catalog.resolveRequestModel("deepseek-v4-pro").apiModel());
         assertEquals("gemini-2.5-flash", catalog.resolveRequestModel("gemini-2.5-flash").apiModel());
         assertEquals("custom-model", catalog.resolveRequestModel("custom-model").apiModel());
 
@@ -85,5 +88,6 @@ class AssistantModelCatalogTests {
         AssistantModelCatalog catalog = new AssistantModelCatalog(properties);
 
         assertEquals(AssistantModelCatalog.DEEPSEEK_PRO, catalog.defaultChoice().choiceId());
+        assertEquals("deepseek-v4-pro", catalog.defaultChoice().apiModel());
     }
 }

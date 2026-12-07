@@ -1,0 +1,13 @@
+apiVersion: 1
+
+datasources:
+  - name: Prometheus (Cloud Run)
+    uid: prometheus-cloudrun
+    type: prometheus
+    access: proxy
+    url: http://prometheus-cloudrun:9090
+    isDefault: true
+    editable: true
+    jsonData:
+      httpMethod: POST
+      timeInterval: 60s

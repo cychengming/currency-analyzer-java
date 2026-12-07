@@ -1,0 +1,390 @@
+{
+  "uid": "currency-analyzer-cloudrun",
+  "title": "Currency Analyzer Java — Cloud Run",
+  "tags": ["currency-analyzer", "spring-boot", "cloud-run", "askai"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "editable": true,
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Service Status",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"currency-analyzer-java-cloudrun\"}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Process Uptime",
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "process_uptime_seconds{job=\"currency-analyzer-java-cloudrun\"}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s" },
+        "overrides": []
+      },
+      "options": { "colorMode": "value", "graphMode": "none" }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "JVM Heap Used",
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(jvm_memory_used_bytes{job=\"currency-analyzer-java-cloudrun\", area=\"heap\"})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1073741824 },
+              { "color": "red", "value": 1610612736 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "value", "graphMode": "area" }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Process CPU",
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "process_cpu_usage{job=\"currency-analyzer-java-cloudrun\"}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 0.6 },
+              { "color": "red", "value": 0.85 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "value", "graphMode": "area" }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Active AI Streams",
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "currency_analyzer_ai_active_streams{job=\"currency-analyzer-java-cloudrun\"}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      },
+      "options": { "colorMode": "value", "graphMode": "none" }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "AI Est. Cost (Instance)",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(currency_analyzer_ai_estimated_cost_usd_total{job=\"currency-analyzer-java-cloudrun\"})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "currencyUSD", "decimals": 4 },
+        "overrides": []
+      },
+      "options": { "colorMode": "value", "graphMode": "none" }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "HTTP Request Rate (req/s, excluding actuator)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (uri, status) (rate(http_server_requests_seconds_count{job=\"currency-analyzer-java-cloudrun\", uri!~\"/actuator.*|/metrics\"}[5m]))",
+          "legendFormat": "{{uri}} [{{status}}]"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "reqps" },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "HTTP Average Latency by URI",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (uri) (rate(http_server_requests_seconds_sum{job=\"currency-analyzer-java-cloudrun\", uri!~\"/actuator.*|/metrics\"}[5m])) / clamp_min(sum by (uri) (rate(http_server_requests_seconds_count{job=\"currency-analyzer-java-cloudrun\", uri!~\"/actuator.*|/metrics\"}[5m])), 1e-9)",
+          "legendFormat": "{{uri}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s" },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "JVM Memory (Heap & Non-Heap)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(jvm_memory_used_bytes{job=\"currency-analyzer-java-cloudrun\", area=\"heap\"})",
+          "legendFormat": "Heap Used"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(jvm_memory_committed_bytes{job=\"currency-analyzer-java-cloudrun\", area=\"heap\"})",
+          "legendFormat": "Heap Committed"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(jvm_memory_used_bytes{job=\"currency-analyzer-java-cloudrun\", area=\"nonheap\"})",
+          "legendFormat": "Non-Heap Used"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "bytes" },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "CPU Usage & GC Pause Rate",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "process_cpu_usage{job=\"currency-analyzer-java-cloudrun\"}",
+          "legendFormat": "Process CPU"
+        },
+        {
+          "refId": "B",
+          "expr": "system_cpu_usage{job=\"currency-analyzer-java-cloudrun\"}",
+          "legendFormat": "System CPU"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(jvm_gc_pause_seconds_sum{job=\"currency-analyzer-java-cloudrun\"}[5m]))",
+          "legendFormat": "GC Pause s/s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "percentunit" },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "PostgreSQL HikariCP Connection Pool",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hikaricp_connections_active{job=\"currency-analyzer-java-cloudrun\"}",
+          "legendFormat": "Active"
+        },
+        {
+          "refId": "B",
+          "expr": "hikaricp_connections_idle{job=\"currency-analyzer-java-cloudrun\"}",
+          "legendFormat": "Idle"
+        },
+        {
+          "refId": "C",
+          "expr": "hikaricp_connections_pending{job=\"currency-analyzer-java-cloudrun\"}",
+          "legendFormat": "Pending"
+        },
+        {
+          "refId": "D",
+          "expr": "hikaricp_connections_max{job=\"currency-analyzer-java-cloudrun\"}",
+          "legendFormat": "Max Pool"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "JVM Threads & Logback Warnings/Errors",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "jvm_threads_live_threads{job=\"currency-analyzer-java-cloudrun\"}",
+          "legendFormat": "Live Threads"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (level) (increase(logback_events_total{job=\"currency-analyzer-java-cloudrun\", level=~\"warn|error\"}[5m]))",
+          "legendFormat": "Log {{level}} (5m)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "AskAI Requests & Tool Calls (Cumulative)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 28 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (model, outcome) (currency_analyzer_ai_requests_total{job=\"currency-analyzer-java-cloudrun\"})",
+          "legendFormat": "AI {{model}} ({{outcome}})"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (tool, status) (currency_analyzer_ai_tool_calls_total{job=\"currency-analyzer-java-cloudrun\"})",
+          "legendFormat": "Tool {{tool}} ({{status}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "AskAI Tokens Used (Cumulative)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 28 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (model, direction) (currency_analyzer_ai_tokens_total{job=\"currency-analyzer-java-cloudrun\"})",
+          "legendFormat": "{{model}} ({{direction}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "AskAI Latency (First Token & Turn Avg)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 36 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (model) (currency_analyzer_ai_first_token_seconds_sum{job=\"currency-analyzer-java-cloudrun\"}) / clamp_min(sum by (model) (currency_analyzer_ai_first_token_seconds_count{job=\"currency-analyzer-java-cloudrun\"}), 1)",
+          "legendFormat": "First Token Avg ({{model}})"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (model) (currency_analyzer_ai_turn_duration_seconds_sum{job=\"currency-analyzer-java-cloudrun\"}) / clamp_min(sum by (model) (currency_analyzer_ai_turn_duration_seconds_count{job=\"currency-analyzer-java-cloudrun\"}), 1)",
+          "legendFormat": "Turn Duration Avg ({{model}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s" },
+        "overrides": []
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "RAG Retrieval & Embedding Avg Latency",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 36 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-cloudrun" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (mode) (currency_analyzer_rag_retrieval_seconds_sum{job=\"currency-analyzer-java-cloudrun\"}) / clamp_min(sum by (mode) (currency_analyzer_rag_retrieval_seconds_count{job=\"currency-analyzer-java-cloudrun\"}), 1)",
+          "legendFormat": "RAG Retrieval ({{mode}})"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (outcome) (currency_analyzer_rag_embedding_seconds_sum{job=\"currency-analyzer-java-cloudrun\"}) / clamp_min(sum by (outcome) (currency_analyzer_rag_embedding_seconds_count{job=\"currency-analyzer-java-cloudrun\"}), 1)",
+          "legendFormat": "ONNX Embedding ({{outcome}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s" },
+        "overrides": []
+      }
+    }
+  ]
+}

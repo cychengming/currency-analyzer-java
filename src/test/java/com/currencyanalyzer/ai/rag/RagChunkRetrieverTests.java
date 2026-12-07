@@ -162,6 +162,62 @@ class RagChunkRetrieverTests {
     }
 
     @Test
+    void retainsHighScoringSingleSourceVectorHitPastRankSevenAndExpandsStrongVectorDoc() {
+        RagDocumentRepository repository = mock(RagDocumentRepository.class);
+        EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
+
+        UUID topDocId = UUID.randomUUID();
+        UUID rank9Id = UUID.randomUUID();
+        java.util.ArrayList<RagChunk.RagSearchHit> vectorHits = new java.util.ArrayList<>();
+        vectorHits.add(new RagChunk.RagSearchHit(
+            topDocId, "Primary FX Guide", "primary.md", "upload", 0, "Intro",
+            "Primary guide explaining central bank rate differentials and FX carry regimes in detail.", 0.84
+        ));
+        for (int i = 1; i <= 7; i++) {
+            vectorHits.add(new RagChunk.RagSearchHit(
+                UUID.randomUUID(), "Doc " + i, "d" + i + ".md", "upload", 0, "Section",
+                "Substantive macroeconomic commentary about currency markets and central banks number " + i + ".", 0.75 - i * 0.01
+            ));
+        }
+        vectorHits.add(new RagChunk.RagSearchHit(
+            rank9Id, "Carry Rollover Rules", "carry.md", "upload", 0, "Wednesday 3x",
+            "Wednesday triple swap rollover settles three calendar days of interest rate differential carry.", 0.68
+        ));
+
+        RagDocumentRepository.ReadyChunk lexicalOnly = new RagDocumentRepository.ReadyChunk(
+            UUID.randomUUID(), "Unrelated Lexical", "lex.md", "upload", 0, "Note",
+            "Short mention of carry rollover without vector overlap but matching lexical terms."
+        );
+        RagDocumentRepository.ReadyChunk siblingChunk = new RagDocumentRepository.ReadyChunk(
+            topDocId, "Primary FX Guide", "primary.md", "upload", 1, "Risk Rules",
+            "Cap total portfolio volatility target and enforce currency exposure bounds during shocks."
+        );
+
+        when(repository.isPgVectorAvailable()).thenReturn(true);
+        when(embeddingModel.embed("carry rollover")).thenReturn(new float[] {0.9f, 0.1f});
+        when(repository.searchByVector(any(float[].class), anyDouble(), anyInt())).thenReturn(vectorHits);
+        when(repository.searchLexicalCandidates(anyString(), anyList(), anyInt())).thenReturn(List.of(lexicalOnly));
+        when(repository.findReadyChunksByDocumentIds(any(Collection.class))).thenReturn(List.of(siblingChunk));
+
+        RagChunkRetriever retriever = new RagChunkRetriever(repository, embeddingModel, 0.45);
+        try {
+            List<RagChunk.RagSearchHit> hits = retriever.search("carry rollover", 12);
+
+            assertEquals(topDocId, hits.getFirst().documentId(), "Matched parent chunk must rank ahead of its expanded sibling");
+            assertTrue(
+                hits.stream().anyMatch(hit -> rank9Id.equals(hit.documentId())),
+                "Rank-9 vector-only hit with 0.68 cosine similarity must not be dropped by RRF normalization"
+            );
+            assertTrue(
+                hits.stream().anyMatch(hit -> "Risk Rules".equals(hit.heading())),
+                "Strong vector-only doc (0.84 raw similarity) must still trigger sibling chunk expansion"
+            );
+        } finally {
+            retriever.shutdown();
+        }
+    }
+
+    @Test
     void cachesQueryEmbeddingsOffloadsOntoBoundedPlatformPoolAndRecordsRagMetrics() {
         RagDocumentRepository repository = mock(RagDocumentRepository.class);
         EmbeddingModel embeddingModel = mock(EmbeddingModel.class);

@@ -15,6 +15,7 @@ public class AssistantModelCatalog {
 
     public static final String DEEPSEEK_FLASH = "deepseek-flash";
     public static final String DEEPSEEK_PRO = "deepseek-pro";
+    public static final String DEFAULT_DEEPSEEK_PRO_API_MODEL = "deepseek-v4-pro";
     public static final String GEMINI = "gemini";
     public static final String DEEPSEEK_KEY_MISSING = AiProviderException.DEEPSEEK_KEY_MISSING;
     public static final String GEMINI_KEY_MISSING = AiProviderException.GEMINI_KEY_MISSING;
@@ -32,7 +33,7 @@ public class AssistantModelCatalog {
             ? new AiAssistantProperties.Gemini()
             : properties.getGemini();
         this.flashApiModel = blankTo(deepSeek.getFlashModel(), DEEPSEEK_FLASH);
-        this.proApiModel = blankTo(deepSeek.getProModel(), DEEPSEEK_PRO);
+        this.proApiModel = blankTo(deepSeek.getProModel(), DEFAULT_DEEPSEEK_PRO_API_MODEL);
         this.geminiApiModel = blankTo(gemini.getModel(), "gemini-2.5-flash");
         this.defaultChoiceId = defaultChoice(properties);
     }
@@ -126,7 +127,7 @@ public class AssistantModelCatalog {
             return DEEPSEEK_FLASH;
         }
         String configured = properties.getModel() == null ? "" : properties.getModel().trim();
-        if (configured.equals(proApiModel)) {
+        if (configured.equals(proApiModel) || DEEPSEEK_PRO.equalsIgnoreCase(configured)) {
             return DEEPSEEK_PRO;
         }
         if (configured.equals(geminiApiModel) || "gemini".equalsIgnoreCase(properties.getProvider())) {

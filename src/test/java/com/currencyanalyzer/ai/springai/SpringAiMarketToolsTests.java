@@ -27,7 +27,10 @@ class SpringAiMarketToolsTests {
         assertEquals("{\"ok\":true}", tools.searchNotes("position sizing"));
         assertEquals("{\"ok\":true}", tools.listMyAlertRules("EUR/USD", "ARMED"));
         assertEquals("{\"ok\":true}", tools.getMyAlertInbox(null, true, 5));
-        assertEquals("{\"ok\":true}", tools.createAlertRule("EUR/USD", "cross_above", 1.12, "Breakout", null, "ONCE", true));
+        assertEquals(
+            "{\"ok\":true}",
+            tools.createAlertRule("EUR/USD", "cross_above", 1.12, "Breakout", null, null, null, null, "ONCE", null, true)
+        );
         assertEquals("{\"ok\":true}", tools.updateAlertRuleStatus("11111111-1111-1111-1111-111111111111", "PAUSED"));
 
         verify(assistantTools).execute(eq(AssistantTools.ANALYZE_PAIR_TECHNICALS), eq("{\"pair\":\"EUR/USD\",\"days\":90}"));
