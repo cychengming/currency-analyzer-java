@@ -257,6 +257,7 @@ async function initDashboard() {
     await loadSettings();
     await loadAlertPreferences();
     await refreshData();
+    connectLiveRateSocket();
 
     setInterval(refreshData, 60000);
 }
@@ -1433,17 +1434,58 @@ function populateAssetSelectors() {
     fill('dlForecastAsset');
 }
 
-async function fetchLiveRates() {
-    const rates = await fetchAPI('/api/live-rates');
+const LIVE_RATE_SOCKET_PATH = '/ws/live-rates';
+const LIVE_RATE_SOCKET_RETRY_LIMIT = 3;
+let liveRateSocket = null;
+let liveRateSocketFailures = 0;
+let liveRateSocketRetryTimer = null;
 
-    if (!rates || typeof rates !== 'object' || Array.isArray(rates) || rates.success === false) {
-        liveRates = {};
-        window.liveRates = liveRates;
-        updateWorkspaceSummary({ message: 'Live rates unavailable', tone: 'warning' });
+function liveRateSocketIsOpen() {
+    return !!liveRateSocket && liveRateSocket.readyState === WebSocket.OPEN;
+}
+
+function connectLiveRateSocket() {
+    if (liveRateSocketFailures >= LIVE_RATE_SOCKET_RETRY_LIMIT) {
         return;
     }
+    if (liveRateSocket && (liveRateSocket.readyState === WebSocket.OPEN || liveRateSocket.readyState === WebSocket.CONNECTING)) {
+        return;
+    }
+    if (typeof WebSocket !== 'function') {
+        liveRateSocketFailures = LIVE_RATE_SOCKET_RETRY_LIMIT;
+        return;
+    }
+    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let socket;
+    try {
+        socket = new WebSocket(scheme + '//' + window.location.host + LIVE_RATE_SOCKET_PATH);
+    } catch (error) {
+        liveRateSocketFailures = LIVE_RATE_SOCKET_RETRY_LIMIT;
+        return;
+    }
+    // No subscribe frame: a missing subscription receives the same pairs as GET /api/live-rates.
+    liveRateSocket = socket;
+    socket.onmessage = function (event) {
+        applyLiveRateSocketMessage(event.data);
+    };
+    socket.onclose = function () {
+        if (liveRateSocket === socket) {
+            liveRateSocket = null;
+        }
+        liveRateSocketFailures += 1;
+        if (liveRateSocketFailures >= LIVE_RATE_SOCKET_RETRY_LIMIT) {
+            fetchLiveRates();
+            return;
+        }
+        if (liveRateSocketRetryTimer) {
+            window.clearTimeout(liveRateSocketRetryTimer);
+        }
+        liveRateSocketRetryTimer = window.setTimeout(connectLiveRateSocket, 2000);
+    };
+}
 
-    liveRates = Object.fromEntries(
+function normalizeLiveRateQuotes(rates) {
+    return Object.fromEntries(
         Object.entries(rates).filter(([pair, quote]) =>
             /^[A-Z0-9]+\/[A-Z]{3}$/.test(pair) &&
             quote &&
@@ -1459,10 +1501,15 @@ async function fetchLiveRates() {
             }
         ])
     );
+}
+
+function finishLiveRateView() {
     window.liveRates = liveRates;
 
     if (Object.keys(liveRates).length === 0) {
         updateWorkspaceSummary({ message: 'Live rates unavailable', tone: 'warning' });
+        renderRates();
+        paintSelectedPairQuote();
         return;
     }
 
@@ -1480,6 +1527,90 @@ async function fetchLiveRates() {
     }
 
     updateWorkspaceSummary();
+    renderRates();
+    paintSelectedPairQuote();
+}
+
+function paintSelectedPairQuote() {
+    const spotEl = document.getElementById('detailSpotPrice');
+    const chgEl = document.getElementById('detailChangeText');
+    if (!spotEl && !chgEl) {
+        return;
+    }
+    const quote = liveRates[selectedPair];
+    if (!quote) {
+        if (spotEl) spotEl.textContent = '\u2014';
+        if (chgEl) {
+            chgEl.textContent = '\u2014';
+            chgEl.className = 'mkt-stat-val';
+        }
+        return;
+    }
+    if (spotEl) {
+        spotEl.textContent = typeof formatRate === 'function'
+            ? formatRate(quote.rate, selectedPair)
+            : quote.rate.toFixed(4);
+    }
+    if (chgEl) {
+        const sign = quote.change >= 0 ? '+' : '';
+        const changeText = typeof formatRate === 'function'
+            ? formatRate(quote.change, selectedPair)
+            : quote.change.toFixed(4);
+        const pctText = typeof formatPct === 'function'
+            ? formatPct(quote.changePercent)
+            : quote.changePercent.toFixed(2) + '%';
+        chgEl.textContent = sign + changeText + ' (' + pctText + ')';
+        chgEl.className = 'mkt-stat-val ' + (quote.change >= 0 ? 'positive' : 'negative');
+    }
+}
+
+function applyLiveRateSocketMessage(raw) {
+    let payload;
+    try {
+        payload = JSON.parse(typeof raw === 'string' ? raw : '');
+    } catch (error) {
+        return;
+    }
+    if (!payload || payload.type === 'error' || !payload.rates || typeof payload.rates !== 'object' || Array.isArray(payload.rates)) {
+        return;
+    }
+    const normalized = normalizeLiveRateQuotes(payload.rates);
+    if (payload.type === 'snapshot') {
+        liveRates = normalized;
+    } else if (payload.type === 'update') {
+        const next = { ...liveRates, ...normalized };
+        const removed = Array.isArray(payload.removed) ? payload.removed : [];
+        for (const pair of removed) {
+            if (typeof pair === 'string') {
+                delete next[pair];
+            }
+        }
+        liveRates = next;
+    } else {
+        return;
+    }
+    finishLiveRateView();
+}
+
+// Quotes are loaded on request and cached. This GET is that refresh.
+// An open socket paints the push; a failed socket paints this response instead.
+async function fetchLiveRates() {
+    const socketWasOpen = liveRateSocketIsOpen();
+    const rates = await fetchAPI('/api/live-rates');
+    if (socketWasOpen && liveRateSocketIsOpen()) {
+        return;
+    }
+    applyRestLiveRates(rates);
+}
+
+function applyRestLiveRates(rates) {
+    if (!rates || typeof rates !== 'object' || Array.isArray(rates) || rates.success === false) {
+        liveRates = {};
+        finishLiveRateView();
+        return;
+    }
+    liveRates = normalizeLiveRateQuotes(rates);
+    finishLiveRateView();
 }
 
 function renderRates() {
