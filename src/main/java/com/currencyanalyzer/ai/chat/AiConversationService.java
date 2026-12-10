@@ -62,6 +62,8 @@ public class AiConversationService {
     private final boolean knowledgeEnabled;
     private final int knowledgeMaxNotes;
     private final int knowledgeMaxChars;
+    private final double temperature;
+    private final double quoteTemperature;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final ConcurrentHashMap<UUID, ActiveResponse> activeResponses = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicInteger> userActiveStreams = new ConcurrentHashMap<>();
@@ -93,6 +95,8 @@ public class AiConversationService {
         this.knowledgeEnabled = props.getKnowledge().isEnabled();
         this.knowledgeMaxNotes = props.getKnowledge().getMaxNotes();
         this.knowledgeMaxChars = props.getKnowledge().getMaxChars();
+        this.temperature = props.getTemperature();
+        this.quoteTemperature = props.getQuoteTemperature();
         this.metrics.registerActiveStreamsGauge(map -> ((Map<?, ?>) map).size(), activeResponses);
     }
 
@@ -321,22 +325,30 @@ public class AiConversationService {
     ) {
         List<AiConversationRepository.AiProviderMessage> history =
             conversationRepository.findRecentMessages(conversationId);
+        double samplingTemperature = samplingTemperature(history);
         String referenceContext = referenceContext(history);
         if (resolved.gemini() && !springAiChatRunner.available()) {
             throw new AiProviderException(resolved.missingKeyMessage());
         }
         if (springAiChatRunner.available()) {
-            answerWithSpringAi(history, referenceContext, turn, resolved.apiModel());
+            answerWithSpringAi(history, referenceContext, turn, resolved.apiModel(), samplingTemperature);
             return;
         }
         List<Turn> prompt = promptWithContext(history, referenceContext);
-        boolean usedTools = answerWithTools(conversationId, prompt, turn);
+        boolean usedTools = answerWithTools(conversationId, prompt, turn, samplingTemperature);
         if (!usedTools && turn.responseText.isEmpty() && !turn.active.cancelled.get()) {
-            consumeTracked(prompt, turn);
+            consumeTracked(prompt, turn, samplingTemperature);
         }
         if (turn.responseText.isEmpty() && !turn.active.cancelled.get()) {
-            retryWithoutThinking(prompt, turn);
+            retryWithoutThinking(prompt, turn, samplingTemperature);
         }
+    }
+
+    private double samplingTemperature(List<AiConversationRepository.AiProviderMessage> history) {
+        if (RetrievalIntentGate.prefersDeterministicSampling(latestUserContent(history))) {
+            return quoteTemperature;
+        }
+        return temperature;
     }
 
     private String persistCompletedTurn(UUID conversationId, TurnState turn) {
@@ -438,7 +450,7 @@ public class AiConversationService {
         activeResponse.releaseSlots();
     }
 
-    private void retryWithoutThinking(List<Turn> prompt, TurnState turn) {
+    private void retryWithoutThinking(List<Turn> prompt, TurnState turn, double samplingTemperature) {
         log.warn("DeepSeek produced no answer text. Retrying with thinking disabled.");
         List<AiProvider.Message> retry = new ArrayList<>(historyWithSystem(prompt));
         retry.add(new AiProvider.Message("user", "Write the final answer now. Do not leave it blank."));
@@ -447,7 +459,8 @@ public class AiConversationService {
             delta -> appendDelta(turn, delta),
             delta -> appendReasoning(turn, delta),
             turn.active.cancelled::get,
-            false
+            false,
+            samplingTemperature
         );
     }
 
@@ -455,7 +468,8 @@ public class AiConversationService {
         List<AiConversationRepository.AiProviderMessage> history,
         String referenceContext,
         TurnState turn,
-        String apiModel
+        String apiModel,
+        double samplingTemperature
     ) {
         List<SpringAiChatRunner.PriorMessage> prior = priorWithContext(history, referenceContext);
         springAiChatRunner.answer(
@@ -500,18 +514,20 @@ public class AiConversationService {
                 }
             },
             turn.active.cancelled::get,
-            apiModel
+            apiModel,
+            samplingTemperature
         );
     }
 
-    private boolean answerWithTools(UUID conversationId, List<Turn> prompt, TurnState turn) {
+    private boolean answerWithTools(UUID conversationId, List<Turn> prompt, TurnState turn, double samplingTemperature) {
         boolean usedTools = false;
         for (int round = 0; round < MAX_TOOL_ROUNDS && !turn.active.cancelled.get(); round++) {
             boolean forceAnswer = usedTools && round == MAX_TOOL_ROUNDS - 1;
             Completion completion = completeTracked(
                 prompt,
                 forceAnswer ? List.of() : assistantTools.definitions(),
-                turn
+                turn,
+                samplingTemperature
             );
             if (completion.responseId() != null) {
                 turn.providerResponseId.set(completion.responseId());
@@ -536,7 +552,7 @@ public class AiConversationService {
             }
         }
         if (usedTools && turn.responseText.isEmpty() && !turn.active.cancelled.get()) {
-            Completion completion = completeTracked(prompt, List.of(), turn);
+            Completion completion = completeTracked(prompt, List.of(), turn, samplingTemperature);
             if (completion.responseId() != null) {
                 turn.providerResponseId.set(completion.responseId());
             }
@@ -546,7 +562,7 @@ public class AiConversationService {
         return usedTools || turn.responseText.length() > 0;
     }
 
-    private void consumeTracked(List<Turn> prompt, TurnState turn) {
+    private void consumeTracked(List<Turn> prompt, TurnState turn, double samplingTemperature) {
         ModelUsage consumed = ModelUsage.NONE;
         try {
             consumed = aiProvider.consume(
@@ -554,7 +570,8 @@ public class AiConversationService {
                 delta -> appendDelta(turn, delta),
                 delta -> appendReasoning(turn, delta),
                 turn.active.cancelled::get,
-                true
+                true,
+                samplingTemperature
             );
         } finally {
             turn.usage.add(consumed);
@@ -564,10 +581,13 @@ public class AiConversationService {
     private Completion completeTracked(
         List<Turn> prompt,
         List<AiProvider.ToolDefinition> tools,
-        TurnState turn
+        TurnState turn,
+        double samplingTemperature
     ) {
         try {
-            Completion completion = aiProvider.complete(prompt, tools, turn.active.cancelled::get);
+            Completion completion = aiProvider.complete(
+                prompt, tools, turn.active.cancelled::get, samplingTemperature
+            );
             turn.usage.add(completion.usage());
             return completion;
         } catch (RuntimeException exception) {

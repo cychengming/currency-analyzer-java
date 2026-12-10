@@ -91,6 +91,23 @@ class SpringAiChatRunnerTests {
     }
 
     @Test
+    void keepsQuoteTemperatureOnThePriceToolRoundAndTheAnswerRound() {
+        ScriptedChatModel model = new ScriptedChatModel();
+        SpringAiChatRunner runner = new SpringAiChatRunner(provider(model), marketTools(), "deepseek-flash", 200);
+
+        runner.answer(
+            "Be brief.",
+            List.of(new SpringAiChatRunner.PriorMessage("user", "What is the EUR/USD price?", null)),
+            quiet(),
+            () -> false,
+            "deepseek-flash",
+            0.0
+        );
+
+        assertEquals(List.of(0.0, 0.0), model.temperatures);
+    }
+
+    @Test
     void retriesWhenReasoningUsesTheWholeAnswerBudget() {
         ReasoningOnlyThenAnswer model = new ReasoningOnlyThenAnswer();
         SpringAiChatRunner runner = runner(model);
@@ -123,6 +140,7 @@ class SpringAiChatRunnerTests {
             DeepSeekApi.ChatCompletionRequest.Thinking.Type.ENABLED,
             DeepSeekApi.ChatCompletionRequest.Thinking.Type.DISABLED
         ), model.thinking);
+        assertEquals(List.of(0.2, 0.2), model.temperatures);
         assertEquals("Write the final answer now. Do not leave it blank.", model.nudge);
         assertEquals(List.of("reasoning:The token budget was spent here."), events.stream()
             .filter(event -> event.startsWith("reasoning:")).toList());
@@ -159,6 +177,7 @@ class SpringAiChatRunnerTests {
         );
 
         assertEquals(List.of(8192, 8192), model.maxTokens);
+        assertEquals(List.of(0.2, 0.2), model.temperatures);
         assertEquals(List.of(
             DeepSeekApi.ChatCompletionRequest.Thinking.Type.ENABLED,
             DeepSeekApi.ChatCompletionRequest.Thinking.Type.DISABLED
@@ -431,6 +450,7 @@ class SpringAiChatRunnerTests {
     }
 
     private static final class ScriptedChatModel implements ChatModel {
+        private final List<Double> temperatures = new ArrayList<>();
         private int calls;
 
         @Override
@@ -440,6 +460,7 @@ class SpringAiChatRunnerTests {
 
         @Override
         public Flux<ChatResponse> stream(Prompt prompt) {
+            temperatures.add(prompt.getOptions().getTemperature());
             calls++;
             if (calls == 1) {
                 DeepSeekAssistantMessage message = DeepSeekAssistantMessage.builder()
@@ -464,6 +485,7 @@ class SpringAiChatRunnerTests {
 
     private static final class ReasoningOnlyThenAnswer implements ChatModel {
         private final List<DeepSeekApi.ChatCompletionRequest.Thinking.Type> thinking = new ArrayList<>();
+        private final List<Double> temperatures = new ArrayList<>();
         private final List<Object> toolChoices = new ArrayList<>();
         private String nudge;
         private int calls;
@@ -478,6 +500,7 @@ class SpringAiChatRunnerTests {
             calls++;
             DeepSeekChatOptions options = (DeepSeekChatOptions) prompt.getOptions();
             thinking.add(options.getThinking().type());
+            temperatures.add(options.getTemperature());
             toolChoices.add(options.getToolChoice());
             if (calls == 1) {
                 DeepSeekAssistantMessage message = DeepSeekAssistantMessage.builder()
@@ -510,6 +533,7 @@ class SpringAiChatRunnerTests {
 
     private static final class CutOffThenConclusion implements ChatModel {
         private final List<DeepSeekApi.ChatCompletionRequest.Thinking.Type> thinking = new ArrayList<>();
+        private final List<Double> temperatures = new ArrayList<>();
         private final List<Integer> maxTokens = new ArrayList<>();
         private String partial;
         private String nudge;
@@ -525,6 +549,7 @@ class SpringAiChatRunnerTests {
             calls++;
             DeepSeekChatOptions options = (DeepSeekChatOptions) prompt.getOptions();
             thinking.add(options.getThinking().type());
+            temperatures.add(options.getTemperature());
             maxTokens.add(options.getMaxTokens());
             if (calls == 1) {
                 DeepSeekAssistantMessage message = DeepSeekAssistantMessage.builder()

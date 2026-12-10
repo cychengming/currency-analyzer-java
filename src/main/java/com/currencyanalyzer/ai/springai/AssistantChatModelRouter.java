@@ -111,6 +111,9 @@ final class AssistantChatModelRouter implements ChatModel, DisposableBean {
                     .build());
             }
         }
+        if (incoming != null && incoming.getTemperature() != null) {
+            builder.temperature(incoming.getTemperature());
+        }
         return new Prompt(prompt.getInstructions(), builder.build());
     }
 

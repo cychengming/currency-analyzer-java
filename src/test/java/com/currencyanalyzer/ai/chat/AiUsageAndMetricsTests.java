@@ -8,6 +8,7 @@ import com.currencyanalyzer.ai.tools.AssistantTools;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -28,10 +29,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class AiUsageAndMetricsTests {
@@ -288,7 +291,8 @@ class AiUsageAndMetricsTests {
                 anyList(),
                 any(SpringAiChatRunner.StreamListener.class),
                 any(BooleanSupplier.class),
-                anyString()
+                anyString(),
+                anyDouble()
             );
 
             AiUsageService usageService = new AiUsageService(usageRepo, fixedClock, metrics, props);
@@ -316,6 +320,16 @@ class AiUsageAndMetricsTests {
                 convId.toString()
             );
             assertEquals("resp-spring-1", storedRespId);
+            ArgumentCaptor<Double> samplingTemperature = ArgumentCaptor.forClass(Double.class);
+            verify(springAiRunner).answer(
+                anyString(),
+                anyList(),
+                any(SpringAiChatRunner.StreamListener.class),
+                any(BooleanSupplier.class),
+                anyString(),
+                samplingTemperature.capture()
+            );
+            assertEquals(0.0, samplingTemperature.getValue(), 0.0);
 
             List<AiMessage> loadedMessages = convRepo.findConversationMessages(convId);
             assertEquals(2, loadedMessages.size());
