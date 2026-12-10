@@ -1,5 +1,9 @@
 package com.currencyanalyzer.ai.chat;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.currencyanalyzer.ai.knowledge.KnowledgeRetriever;
 import com.currencyanalyzer.ai.provider.AiProvider;
 import com.currencyanalyzer.ai.provider.AiProviderException;
@@ -9,6 +13,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -307,7 +312,14 @@ class AiUsageAndMetricsTests {
                 new AssistantModelCatalog(props)
             );
 
+            Logger serviceLog = (Logger) LoggerFactory.getLogger(AiConversationService.class);
+            Level previousLogLevel = serviceLog.getLevel();
+            serviceLog.setLevel(Level.INFO);
+            ListAppender<ILoggingEvent> temperatureLogs = new ListAppender<>();
+            temperatureLogs.start();
+            serviceLog.addAppender(temperatureLogs);
             UUID convId = service.create("alice").id();
+            try {
             assertTrue(service.streamMessage("alice", convId, "Check EUR/USD", new SseEmitter(10_000L)));
             waitUntilIdle(registry);
 
@@ -361,6 +373,23 @@ class AiUsageAndMetricsTests {
                 () -> service.streamMessage("alice", convId, "Over quota", new SseEmitter(10_000L))
             );
             assertEquals(0.0, registry.get("currency_analyzer_ai_active_streams").gauge().value());
+
+            List<ILoggingEvent> chosenTemperatures = temperatureLogs.list.stream()
+                .filter(event -> "Assistant sampling temperature {}".equals(event.getMessage()))
+                .toList();
+            assertEquals(2, chosenTemperatures.size());
+            assertEquals(Level.INFO, chosenTemperatures.get(0).getLevel());
+            assertEquals(1, chosenTemperatures.get(0).getArgumentArray().length);
+            assertEquals(0.0, ((Number) chosenTemperatures.get(0).getArgumentArray()[0]).doubleValue(), 0.0);
+            assertEquals("Assistant sampling temperature 0.0", chosenTemperatures.get(0).getFormattedMessage());
+            assertEquals(Level.INFO, chosenTemperatures.get(1).getLevel());
+            assertEquals(1, chosenTemperatures.get(1).getArgumentArray().length);
+            assertEquals(0.2, ((Number) chosenTemperatures.get(1).getArgumentArray()[0]).doubleValue(), 0.0);
+            assertEquals("Assistant sampling temperature 0.2", chosenTemperatures.get(1).getFormattedMessage());
+            } finally {
+                serviceLog.detachAppender(temperatureLogs);
+                serviceLog.setLevel(previousLogLevel);
+            }
         } finally {
             dataSource.destroy();
         }

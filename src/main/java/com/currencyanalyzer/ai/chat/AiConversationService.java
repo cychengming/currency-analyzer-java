@@ -326,6 +326,7 @@ public class AiConversationService {
         List<AiConversationRepository.AiProviderMessage> history =
             conversationRepository.findRecentMessages(conversationId);
         double samplingTemperature = samplingTemperature(history);
+        log.info("Assistant sampling temperature {}", samplingTemperature);
         String referenceContext = referenceContext(history);
         if (resolved.gemini() && !springAiChatRunner.available()) {
             throw new AiProviderException(resolved.missingKeyMessage());
