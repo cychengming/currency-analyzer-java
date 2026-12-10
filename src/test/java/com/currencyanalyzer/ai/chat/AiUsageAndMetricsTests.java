@@ -21,11 +21,13 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -270,7 +272,26 @@ class AiUsageAndMetricsTests {
             JdbcTemplate jdbc = new JdbcTemplate(dataSource);
             AiConversationRepository convRepo = new AiConversationRepository(jdbc);
             AiUsageRepository usageRepo = new AiUsageRepository(jdbc);
-            Clock fixedClock = Clock.fixed(Instant.parse("2026-11-25T10:00:00Z"), ZoneOffset.UTC);
+            // Recent messages are ordered by created_at, then id. A frozen clock gives both
+            // user rows the same timestamp, so a random UUID can make the earlier quote the
+            // latest message and choose temperature 0.0 again.
+            AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-11-25T10:00:00Z"));
+            Clock clock = new Clock() {
+                @Override
+                public ZoneId getZone() {
+                    return ZoneOffset.UTC;
+                }
+
+                @Override
+                public Clock withZone(ZoneId zone) {
+                    return this;
+                }
+
+                @Override
+                public Instant instant() {
+                    return now.getAndUpdate(current -> current.plusSeconds(1));
+                }
+            };
             SimpleMeterRegistry registry = new SimpleMeterRegistry();
             AiMetrics metrics = new AiMetrics(registry);
             AiAssistantProperties props = new AiAssistantProperties();
@@ -300,7 +321,7 @@ class AiUsageAndMetricsTests {
                 anyDouble()
             );
 
-            AiUsageService usageService = new AiUsageService(usageRepo, fixedClock, metrics, props);
+            AiUsageService usageService = new AiUsageService(usageRepo, clock, metrics, props);
             AiConversationService service = new AiConversationService(
                 convRepo,
                 mock(AiProvider.class),
@@ -308,7 +329,7 @@ class AiUsageAndMetricsTests {
                 springAiRunner,
                 mock(KnowledgeRetriever.class),
                 usageService,
-                new AiRuntimeSupport(fixedClock, metrics, props),
+                new AiRuntimeSupport(clock, metrics, props),
                 new AssistantModelCatalog(props)
             );
 
