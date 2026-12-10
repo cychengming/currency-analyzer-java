@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
@@ -37,6 +38,7 @@ public class LiveRateBroadcaster implements LiveRatePublisher {
     private long lastGeneration = Long.MIN_VALUE;
     private Map<String, LiveRate> lastSnapshot = Map.of();
 
+    @Autowired
     public LiveRateBroadcaster() {
         this(DEFAULT_MAX_CLIENTS);
     }
