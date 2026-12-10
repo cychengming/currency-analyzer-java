@@ -1484,10 +1484,14 @@ function connectLiveRateSocket() {
     };
 }
 
+function isLiveRatePairName(pair) {
+    return typeof pair === 'string' && /^[A-Z0-9]{2,16}\/[A-Z]{3}$/.test(pair);
+}
+
 function normalizeLiveRateQuotes(rates) {
     return Object.fromEntries(
         Object.entries(rates).filter(([pair, quote]) =>
-            /^[A-Z0-9]+\/[A-Z]{3}$/.test(pair) &&
+            isLiveRatePairName(pair) &&
             quote &&
             Number.isFinite(Number(quote.rate)) &&
             Number.isFinite(Number(quote.change)) &&
@@ -1500,6 +1504,14 @@ function normalizeLiveRateQuotes(rates) {
                 changePercent: Number(quote.changePercent)
             }
         ])
+    );
+}
+
+// Existing keys are copied. A name from the socket is only compared, never used as a property name.
+function quotesWithoutRemoved(current, removedNames) {
+    const names = Array.isArray(removedNames) ? removedNames : [];
+    return Object.fromEntries(
+        Object.entries(current).filter(([pair]) => !names.includes(pair))
     );
 }
 
@@ -1578,14 +1590,7 @@ function applyLiveRateSocketMessage(raw) {
     if (payload.type === 'snapshot') {
         liveRates = normalized;
     } else if (payload.type === 'update') {
-        const next = { ...liveRates, ...normalized };
-        const removed = Array.isArray(payload.removed) ? payload.removed : [];
-        for (const pair of removed) {
-            if (typeof pair === 'string') {
-                delete next[pair];
-            }
-        }
-        liveRates = next;
+        liveRates = quotesWithoutRemoved({ ...liveRates, ...normalized }, payload.removed);
     } else {
         return;
     }
