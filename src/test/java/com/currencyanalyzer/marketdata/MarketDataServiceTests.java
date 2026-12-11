@@ -11,6 +11,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -63,6 +64,49 @@ class MarketDataServiceTests {
 
         Map<String, LiveRate> second = service.fetchLiveRates();
         assertThat(second).isEqualTo(first);
+        server.verify();
+    }
+
+    @Test
+    void freshLiveRateLoadPublishesTheSnapshotOnceUntilTheCacheExpires() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://query1.finance.yahoo.com/v8/finance/chart/EURUSD%3DX?range=5d&interval=1d"))
+            .andRespond(withSuccess("""
+                {
+                  "chart": {
+                    "result": [{
+                      "meta": {
+                        "regularMarketPrice": 1.0950,
+                        "previousClose": 1.0900,
+                        "chartPreviousClose": 1.0880
+                      },
+                      "indicators": {
+                        "quote": [{
+                          "close": [1.0880, 1.0900, 1.0950]
+                        }]
+                      }
+                    }]
+                  }
+                }
+                """, MediaType.APPLICATION_JSON));
+
+        List<Map<String, LiveRate>> published = new ArrayList<>();
+        MarketDataService service = new MarketDataService(
+            builder.build(),
+            FIXED_CLOCK,
+            List.of("EUR/USD"),
+            new LiveRateCache(Duration.ofSeconds(60), Ticker.systemTicker()),
+            (generation, snapshot) -> {
+                assertThat(generation).isEqualTo(1L);
+                published.add(Map.copyOf(snapshot));
+            }
+        );
+
+        Map<String, LiveRate> rates = service.fetchLiveRates();
+        assertThat(service.fetchLiveRates()).isEqualTo(rates);
+        assertThat(published).containsExactly(rates);
+        assertThat(rates.get("EUR/USD")).isEqualTo(new LiveRate(1.095, 0.005, 0.46));
         server.verify();
     }
 

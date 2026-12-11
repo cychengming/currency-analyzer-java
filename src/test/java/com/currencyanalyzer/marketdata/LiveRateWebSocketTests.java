@@ -1,0 +1,319 @@
+package com.currencyanalyzer.marketdata;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.springframework.web.socket.BinaryMessage;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.Principal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class LiveRateWebSocketTests {
+
+    private static final LiveRate EUR = new LiveRate(1.1, 0.01, 0.5);
+    private static final LiveRate GBP = new LiveRate(1.27, -0.02, -1.0);
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Test
+    void rejectsTraversalAndDoesNotEchoThePayload() {
+        assertThat(LiveRateSubscriptions.parse(
+            "{\"action\":\"subscribe\",\"pairs\":[\"../etc/passwd\"]}",
+            objectMapper
+        ).accepted()).isFalse();
+        assertThat(LiveRateSubscriptions.parse(
+            "{\"action\":\"subscribe\",\"pairs\":[\"EUR/USD/../../../secret\"]}",
+            objectMapper
+        ).accepted()).isFalse();
+        assertThat(LiveRateSubscriptions.parse(
+            "{\"action\":\"subscribe\",\"pairs\":[\"%2e%2e/%2e%2e/secret\"]}",
+            objectMapper
+        ).accepted()).isFalse();
+        assertThat(LiveRateSubscriptions.parse(
+            "{\"action\":\"subscribe\",\"pairs\":[\"..\\\\..\\\\windows\"]}",
+            objectMapper
+        ).accepted()).isFalse();
+
+        LiveRateSubscriptions.SubscriptionRequest selected = LiveRateSubscriptions.parse(
+            "{\"action\":\"subscribe\",\"pairs\":[\" eur/usd \",\"GOLD/USD\"]}",
+            objectMapper
+        );
+        assertThat(selected.accepted()).isTrue();
+        assertThat(selected.allPairs()).isFalse();
+        assertThat(selected.pairs()).containsExactlyInAnyOrder("EUR/USD", "GOLD/USD");
+
+        LiveRateSubscriptions.SubscriptionRequest all = LiveRateSubscriptions.parse(
+            "{\"action\":\"subscribe\",\"pairs\":[]}",
+            objectMapper
+        );
+        assertThat(all.accepted()).isTrue();
+        assertThat(all.allPairs()).isTrue();
+        assertThat(LiveRateSubscriptions.parse("{\"action\":\"subscribe\"}", objectMapper).allPairs()).isTrue();
+        assertThat(LiveRateSubscriptions.parse(null, objectMapper).accepted()).isFalse();
+        assertThat(LiveRateSubscriptions.parse("{\"action\":\"unsubscribe\"}", objectMapper).accepted()).isFalse();
+        assertThat(LiveRateSubscriptions.parse("{\"action\":\"subscribe\",\"pairs\":\"EUR/USD\"}", objectMapper).accepted()).isFalse();
+        assertThat(LiveRateSubscriptions.parse("{\"action\":\"subscribe\",\"pairs\":[\"EUR/USD\", 1]}", objectMapper).accepted()).isFalse();
+
+        StringBuilder tooMany = new StringBuilder("{\"action\":\"subscribe\",\"pairs\":[");
+        for (int index = 0; index < 33; index++) {
+            if (index > 0) {
+                tooMany.append(',');
+            }
+            tooMany.append("\"AA").append((char) ('A' + (index % 26))).append("/USD\"");
+        }
+        tooMany.append("]}");
+        assertThat(LiveRateSubscriptions.parse(tooMany.toString(), objectMapper).accepted()).isFalse();
+    }
+
+    @Test
+    void pushesOnlyChangedPairsAndKeepsSecretsOutOfTheFrame() throws Exception {
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(4);
+        List<String> messages = new ArrayList<>();
+        WebSocketSession session = openSession("desk", messages);
+        assertThat(broadcaster.register(session)).isTrue();
+
+        broadcaster.publishFresh(1, Map.of("EUR/USD", EUR, "GBP/USD", GBP));
+        broadcaster.publishFresh(2, Map.of("EUR/USD", EUR, "GBP/USD", GBP));
+        broadcaster.publishFresh(1, Map.of("EUR/USD", new LiveRate(9, 9, 9)));
+
+        assertThat(messages).hasSize(1);
+        JsonNode update = objectMapper.readTree(messages.getFirst());
+        assertThat(update.get("type").asText()).isEqualTo("update");
+        assertThat(update.get("rates").fieldNames()).toIterable().containsExactlyInAnyOrder("EUR/USD", "GBP/USD");
+        assertThat(update.get("rates").get("EUR/USD").fieldNames()).toIterable()
+            .containsExactly("rate", "change", "changePercent");
+        assertThat(messages.getFirst())
+            .doesNotContain("password")
+            .doesNotContain("api-key")
+            .doesNotContain("authorization")
+            .doesNotContain("CA_SESSION");
+
+        broadcaster.publishFresh(3, Map.of("EUR/USD", new LiveRate(1.2, 0.1, 1.0)));
+        JsonNode removed = objectMapper.readTree(messages.get(1));
+        assertThat(removed.get("rates").fieldNames()).toIterable().containsExactly("EUR/USD");
+        assertThat(removed.get("removed")).hasSize(1);
+        assertThat(removed.get("removed").get(0).asText()).isEqualTo("GBP/USD");
+
+        broadcaster.updateSubscription(session, false, Set.of("EUR/USD"));
+        broadcaster.publishFresh(4, Map.of(
+            "EUR/USD", new LiveRate(1.3, 0.2, 2.0),
+            "GBP/USD", new LiveRate(1.4, 0.1, 1.0)
+        ));
+        JsonNode filtered = objectMapper.readTree(messages.get(2));
+        assertThat(filtered.get("rates").fieldNames()).toIterable().containsExactly("EUR/USD");
+        assertThat(filtered.has("removed")).isFalse();
+
+        broadcaster.updateSubscription(session, true, Set.of());
+        broadcaster.publishFresh(5, Map.of(
+            "EUR/USD", new LiveRate(Double.NaN, 1, 1),
+            "GBP/USD", new LiveRate(1.5, 0.2, 2.0)
+        ));
+        JsonNode finiteOnly = objectMapper.readTree(messages.get(3));
+        assertThat(finiteOnly.get("rates").fieldNames()).toIterable().containsExactly("GBP/USD");
+        assertThat(finiteOnly.toString()).doesNotContain("NaN");
+    }
+
+    @Test
+    void socketSendsASnapshotThenFiltersAndRejectsTraversalWithoutEcho() throws Exception {
+        MarketDataService marketData = mock(MarketDataService.class);
+        when(marketData.fetchLiveRates()).thenReturn(Map.of("EUR/USD", EUR, "GBP/USD", GBP));
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(1);
+        LiveRateWebSocketHandler handler = new LiveRateWebSocketHandler(broadcaster, marketData);
+
+        List<String> messages = new ArrayList<>();
+        WebSocketSession session = openSession("alice", messages);
+        handler.afterConnectionEstablished(session);
+
+        JsonNode snapshot = objectMapper.readTree(messages.getFirst());
+        assertThat(snapshot.get("type").asText()).isEqualTo("snapshot");
+        assertThat(snapshot.get("rates").size()).isEqualTo(2);
+
+        handler.handleTextMessage(session, new TextMessage("{\"action\":\"subscribe\"}", false));
+        assertThat(objectMapper.readTree(messages.get(1)).get("error").asText()).isEqualTo("Invalid subscription");
+
+        handler.handleTextMessage(session, new TextMessage(
+            "{\"action\":\"subscribe\",\"pairs\":[\"../etc/passwd\"]}"
+        ));
+        JsonNode error = objectMapper.readTree(messages.get(2));
+        assertThat(error.get("type").asText()).isEqualTo("error");
+        assertThat(error.get("error").asText()).isEqualTo("Invalid subscription");
+        assertThat(messages.get(2)).doesNotContain("passwd").doesNotContain("..");
+
+        broadcaster.publishFresh(1, Map.of(
+            "EUR/USD", new LiveRate(1.2, 0.11, 1.1),
+            "GBP/USD", new LiveRate(1.4, 0.1, 1.0)
+        ));
+        JsonNode stillAll = objectMapper.readTree(messages.get(3));
+        assertThat(stillAll.get("rates").fieldNames()).toIterable().containsExactlyInAnyOrder("EUR/USD", "GBP/USD");
+
+        handler.handleTextMessage(session, new TextMessage(
+            "{\"action\":\"subscribe\",\"pairs\":[\"EUR/USD\"]}"
+        ));
+        JsonNode filteredSnapshot = objectMapper.readTree(messages.get(4));
+        assertThat(filteredSnapshot.get("type").asText()).isEqualTo("snapshot");
+        assertThat(filteredSnapshot.get("rates").fieldNames()).toIterable().containsExactly("EUR/USD");
+
+        WebSocketSession overflow = openSession("bob", new ArrayList<>());
+        handler.afterConnectionEstablished(overflow);
+        verify(overflow).close(CloseStatus.SERVICE_OVERLOAD);
+    }
+
+    @Test
+    void missingPrincipalAndBinaryFramesAreClosed() throws Exception {
+        MarketDataService marketData = mock(MarketDataService.class);
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(2);
+        LiveRateWebSocketHandler handler = new LiveRateWebSocketHandler(broadcaster, marketData);
+
+        WebSocketSession anonymous = openSession("anon", new ArrayList<>());
+        when(anonymous.getPrincipal()).thenReturn(null);
+        handler.afterConnectionEstablished(anonymous);
+        verify(anonymous).close(CloseStatus.POLICY_VIOLATION);
+
+        List<String> messages = new ArrayList<>();
+        WebSocketSession session = openSession("carol", messages);
+        when(marketData.fetchLiveRates()).thenThrow(new IllegalStateException("provider down"));
+        handler.afterConnectionEstablished(session);
+        assertThat(objectMapper.readTree(messages.getFirst()).get("error").asText())
+            .isEqualTo("Live rates unavailable");
+
+        handler.handleBinaryMessage(session, new BinaryMessage(ByteBuffer.wrap("nope".getBytes(StandardCharsets.UTF_8))));
+        verify(session).close(CloseStatus.NOT_ACCEPTABLE);
+        broadcaster.publishFresh(1, Map.of("EUR/USD", EUR));
+        assertThat(messages).hasSize(1);
+    }
+
+    @Test
+    void emptySubscriptionReceivesTheFullSnapshot() throws Exception {
+        MarketDataService marketData = mock(MarketDataService.class);
+        when(marketData.fetchLiveRates()).thenReturn(Map.of("EUR/USD", EUR, "NDX/USD", new LiveRate(18000, 10, 0.1)));
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(2);
+        LiveRateWebSocketHandler handler = new LiveRateWebSocketHandler(broadcaster, marketData);
+        List<String> messages = new ArrayList<>();
+        WebSocketSession session = openSession("dana", messages);
+        handler.afterConnectionEstablished(session);
+        handler.handleTextMessage(session, new TextMessage("{\"action\":\"subscribe\",\"pairs\":[]}"));
+
+        JsonNode snapshot = objectMapper.readTree(messages.get(1));
+        assertThat(snapshot.get("type").asText()).isEqualTo("snapshot");
+        assertThat(snapshot.get("rates").fieldNames()).toIterable().containsExactlyInAnyOrder("EUR/USD", "NDX/USD");
+    }
+
+    @Test
+    void dropsClosedSessionsInvalidFramesAndUnsafePairText() throws Exception {
+        assertThatThrownBy(() -> new LiveRateBroadcaster(0)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(LiveRateSubscriptions.normalizePair(null)).isNull();
+        assertThat(LiveRateSubscriptions.normalizePair(" ")).isNull();
+        assertThat(LiveRateSubscriptions.normalizePair("EUR/US")).isNull();
+        assertThat(LiveRateSubscriptions.normalizePair("EUR/USD\u0000")).isNull();
+        assertThat(LiveRateSubscriptions.normalizePair("http://evil.example/EUR")).isNull();
+        assertThat(LiveRateSubscriptions.normalizePair("A".repeat(40))).isNull();
+        assertThat(LiveRateSubscriptions.parse("", objectMapper).accepted()).isFalse();
+        assertThat(LiveRateSubscriptions.parse("not-json", objectMapper).accepted()).isFalse();
+        assertThat(LiveRateSubscriptions.parse("[]", objectMapper).accepted()).isFalse();
+        assertThat(LiveRateSubscriptions.parse("{\"action\":\"subscribe\",\"pairs\":null}", objectMapper).allPairs()).isTrue();
+        assertThat(LiveRateSubscriptions.parse("x".repeat(LiveRateSubscriptions.MAX_MESSAGE_CHARS + 1), objectMapper).accepted())
+            .isFalse();
+
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(1);
+        assertThat(broadcaster.register(null)).isFalse();
+        broadcaster.unregister(null);
+        WebSocketSession blankId = openSession("blank-id", new ArrayList<>());
+        when(blankId.getId()).thenReturn(" ");
+        assertThat(broadcaster.register(blankId)).isFalse();
+        WebSocketSession missingId = mock(WebSocketSession.class);
+        when(missingId.getId()).thenReturn(null);
+        broadcaster.unregister(missingId);
+
+        List<String> messages = new ArrayList<>();
+        WebSocketSession session = openSession("erin", messages);
+        assertThat(broadcaster.register(session)).isTrue();
+        assertThat(broadcaster.register(session)).isTrue();
+        WebSocketSession stranger = openSession("frank", new ArrayList<>());
+        assertThat(broadcaster.register(stranger)).isFalse();
+        broadcaster.updateSubscription(stranger, false, Set.of("GBP/USD"));
+        broadcaster.sendSnapshot(stranger, null);
+        broadcaster.sendError(stranger, "not-a-public-error");
+
+        broadcaster.updateSubscription(session, false, Set.of("GBP/USD"));
+        broadcaster.publishFresh(1, Map.of("EUR/USD", EUR, "GBP/USD", GBP, "../secret", EUR));
+        JsonNode first = objectMapper.readTree(messages.getFirst());
+        assertThat(first.get("rates").fieldNames()).toIterable().containsExactly("GBP/USD");
+        assertThat(first.toString()).doesNotContain("secret").doesNotContain("..");
+
+        broadcaster.publishFresh(2, Map.of("EUR/USD", new LiveRate(1.2, 0.1, 1.0)));
+        JsonNode removed = objectMapper.readTree(messages.get(1));
+        assertThat(removed.get("removed").get(0).asText()).isEqualTo("GBP/USD");
+
+        when(session.isOpen()).thenReturn(true, false);
+        broadcaster.publishFresh(3, Map.of("EUR/USD", new LiveRate(1.3, 0.2, 2.0)));
+        assertThat(messages).hasSize(2);
+        broadcaster.publishFresh(4, Map.of("EUR/USD", new LiveRate(1.0, Double.POSITIVE_INFINITY, Double.NaN)));
+
+        WebSocketSession noisy = openSession("gina", new ArrayList<>());
+        LiveRateBroadcaster second = new LiveRateBroadcaster(2);
+        assertThat(second.register(noisy)).isTrue();
+        doThrow(new IOException("closed")).when(noisy).sendMessage(any());
+        second.publishFresh(1, Map.of("EUR/USD", EUR));
+        second.publishFresh(2, Map.of("EUR/USD", new LiveRate(1.4, 0.3, 3.0)));
+        second.publishFresh(3, null);
+
+        MarketDataService marketData = mock(MarketDataService.class);
+        when(marketData.fetchLiveRates()).thenReturn(null);
+        LiveRateWebSocketHandler handler = new LiveRateWebSocketHandler(second, marketData);
+        List<String> handlerMessages = new ArrayList<>();
+        WebSocketSession handlerSession = openSession("hank", handlerMessages);
+        handler.afterConnectionEstablished(handlerSession);
+        assertThat(objectMapper.readTree(handlerMessages.getFirst()).get("rates").size()).isZero();
+
+        handler.handleTextMessage(handlerSession, new TextMessage("x".repeat(LiveRateSubscriptions.MAX_MESSAGE_CHARS + 1)));
+        assertThat(objectMapper.readTree(handlerMessages.get(1)).get("error").asText())
+            .isEqualTo("Invalid subscription");
+
+        WebSocketSession anonymousName = openSession("anon-name", new ArrayList<>());
+        when(anonymousName.getPrincipal()).thenReturn(() -> "anonymousUser");
+        handler.afterConnectionEstablished(anonymousName);
+        verify(anonymousName).close(CloseStatus.POLICY_VIOLATION);
+
+        WebSocketSession blankName = openSession("blank-name", new ArrayList<>());
+        when(blankName.getPrincipal()).thenReturn(() -> " ");
+        handler.afterConnectionEstablished(blankName);
+        verify(blankName).close(CloseStatus.POLICY_VIOLATION);
+
+        doThrow(new IOException("close failed")).when(handlerSession).close(any());
+        handler.handleBinaryMessage(handlerSession, new BinaryMessage(ByteBuffer.wrap(new byte[] {1})));
+        handler.handleTransportError(handlerSession, new IOException("reset"));
+        second.publishFresh(4, Map.of("EUR/USD", new LiveRate(9, 9, 9)));
+        assertThat(handlerMessages).hasSize(2);
+    }
+
+    private WebSocketSession openSession(String id, List<String> messages) throws Exception {
+        WebSocketSession session = mock(WebSocketSession.class);
+        Principal principal = () -> "alice";
+        when(session.getId()).thenReturn(id);
+        when(session.isOpen()).thenReturn(true);
+        when(session.getPrincipal()).thenReturn(principal);
+        doAnswer(invocation -> {
+            TextMessage message = invocation.getArgument(0);
+            messages.add(message.getPayload());
+            return null;
+        }).when(session).sendMessage(any());
+        return session;
+    }
+}

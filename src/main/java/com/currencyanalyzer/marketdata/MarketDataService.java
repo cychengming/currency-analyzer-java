@@ -48,6 +48,8 @@ public class MarketDataService {
     private static final int HISTORICAL_CACHE_MAX_ENTRIES = 200;
     private static final long DEFAULT_HISTORICAL_CACHE_TTL_SECONDS = 300;
     private static final String HTTP_USER_AGENT = "Mozilla/5.0 (compatible; CurrencyAnalyzer/1.0)";
+    private static final LiveRatePublisher NO_OP_PUBLISHER = (generation, snapshot) -> {
+    };
 
     private static final Map<String, String> COMMODITY_SYMBOLS = Map.ofEntries(
         Map.entry("GOLD/USD", "GC=F"),
@@ -69,6 +71,7 @@ public class MarketDataService {
     private final LiveRateCache liveRateCache;
     private final Cache<HistoricalKey, List<HistoricalPoint>> historicalCache;
     private final Cache<HistoricalKey, List<OhlcBar>> ohlcCache;
+    private final LiveRatePublisher liveRatePublisher;
 
     @Autowired
     public MarketDataService(
@@ -76,7 +79,8 @@ public class MarketDataService {
         Clock clock,
         @Value("${app.market.pairs:}") String pairs,
         @Value("${app.market.live-cache-ttl-seconds:60}") long liveCacheTtlSeconds,
-        @Value("${app.market.historical-cache-ttl-seconds:300}") long historicalCacheTtlSeconds
+        @Value("${app.market.historical-cache-ttl-seconds:300}") long historicalCacheTtlSeconds,
+        LiveRatePublisher liveRatePublisher
     ) {
         this(
             buildRestClient(restClientBuilder),
@@ -84,7 +88,8 @@ public class MarketDataService {
             parseConfiguredPairs(pairs),
             new LiveRateCache(Duration.ofSeconds(liveCacheTtlSeconds), Ticker.systemTicker()),
             buildHistoricalCache(historicalCacheTtlSeconds),
-            buildOhlcCache(historicalCacheTtlSeconds)
+            buildOhlcCache(historicalCacheTtlSeconds),
+            liveRatePublisher
         );
     }
 
@@ -94,13 +99,24 @@ public class MarketDataService {
         List<String> configuredPairs,
         LiveRateCache liveRateCache
     ) {
+        this(restClient, clock, configuredPairs, liveRateCache, NO_OP_PUBLISHER);
+    }
+
+    MarketDataService(
+        RestClient restClient,
+        Clock clock,
+        List<String> configuredPairs,
+        LiveRateCache liveRateCache,
+        LiveRatePublisher liveRatePublisher
+    ) {
         this(
             restClient,
             clock,
             configuredPairs,
             liveRateCache,
             buildHistoricalCache(DEFAULT_HISTORICAL_CACHE_TTL_SECONDS),
-            buildOhlcCache(DEFAULT_HISTORICAL_CACHE_TTL_SECONDS)
+            buildOhlcCache(DEFAULT_HISTORICAL_CACHE_TTL_SECONDS),
+            liveRatePublisher
         );
     }
 
@@ -117,7 +133,8 @@ public class MarketDataService {
             configuredPairs,
             liveRateCache,
             historicalCache,
-            buildOhlcCache(DEFAULT_HISTORICAL_CACHE_TTL_SECONDS)
+            buildOhlcCache(DEFAULT_HISTORICAL_CACHE_TTL_SECONDS),
+            NO_OP_PUBLISHER
         );
     }
 
@@ -129,6 +146,26 @@ public class MarketDataService {
         Cache<HistoricalKey, List<HistoricalPoint>> historicalCache,
         Cache<HistoricalKey, List<OhlcBar>> ohlcCache
     ) {
+        this(
+            restClient,
+            clock,
+            configuredPairs,
+            liveRateCache,
+            historicalCache,
+            ohlcCache,
+            NO_OP_PUBLISHER
+        );
+    }
+
+    MarketDataService(
+        RestClient restClient,
+        Clock clock,
+        List<String> configuredPairs,
+        LiveRateCache liveRateCache,
+        Cache<HistoricalKey, List<HistoricalPoint>> historicalCache,
+        Cache<HistoricalKey, List<OhlcBar>> ohlcCache,
+        LiveRatePublisher liveRatePublisher
+    ) {
         this.restClient = restClient;
         this.objectMapper = new ObjectMapper();
         this.clock = clock;
@@ -138,6 +175,7 @@ public class MarketDataService {
         this.liveRateCache = liveRateCache;
         this.historicalCache = historicalCache;
         this.ohlcCache = ohlcCache;
+        this.liveRatePublisher = liveRatePublisher == null ? NO_OP_PUBLISHER : liveRatePublisher;
     }
 
     private static Cache<HistoricalKey, List<HistoricalPoint>> buildHistoricalCache(long ttlSeconds) {
@@ -159,7 +197,15 @@ public class MarketDataService {
     }
 
     public Map<String, LiveRate> fetchLiveRates() {
-        return liveRateCache.get(this::loadLiveRates);
+        return liveRateCache.get(this::loadLiveRates, this::publishFreshSnapshot);
+    }
+
+    private void publishFreshSnapshot(long generation, Map<String, LiveRate> snapshot) {
+        try {
+            liveRatePublisher.publishFresh(generation, snapshot);
+        } catch (RuntimeException exception) {
+            log.warn("Live rates were cached but the socket push failed: {}", exception.toString());
+        }
     }
 
     private Map<String, LiveRate> loadLiveRates() {
