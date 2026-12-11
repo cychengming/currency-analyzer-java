@@ -337,6 +337,27 @@ class LiveRateWebSocketTests {
         assertThat(alert.toString()).doesNotContain("password").doesNotContain("@").doesNotContain("secret");
     }
 
+    @Test
+    void alertPushIgnoresBlankTargetsAndDropsASocketThatCannotSend() throws Exception {
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(4);
+        List<String> messages = new ArrayList<>();
+        WebSocketSession session = openSession("alice-closed", messages);
+        doThrow(new IOException("reset")).when(session).sendMessage(any());
+        WebSocketSession nameless = openSession("nameless", new ArrayList<>());
+        when(nameless.getPrincipal()).thenReturn(null);
+        assertThat(broadcaster.register(session)).isTrue();
+        assertThat(broadcaster.register(nameless)).isTrue();
+
+        broadcaster.pushToUsername(" ", new UserAlertNotice(1, "EUR/USD", "cross_above", 0.1, 1, 1.1, null));
+        broadcaster.pushToUsername("alice", null);
+        broadcaster.pushToUsername("alice", new UserAlertNotice(1, "nope", "cross_above", Double.NaN, 1, 1, null));
+        broadcaster.pushToUsername("alice", new UserAlertNotice(1, "EUR/USD", null, 0.1, 1, 1.1, null));
+
+        assertThat(messages).isEmpty();
+        broadcaster.publishFresh(1, Map.of("EUR/USD", EUR));
+        assertThat(messages).isEmpty();
+    }
+
     private WebSocketSession openSession(String id, List<String> messages) throws Exception {
         WebSocketSession session = mock(WebSocketSession.class);
         Principal principal = () -> "alice";

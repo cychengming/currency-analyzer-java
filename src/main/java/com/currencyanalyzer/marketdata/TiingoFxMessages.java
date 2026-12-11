@@ -39,11 +39,11 @@ final class TiingoFxMessages {
     }
 
     static boolean isFxPair(String pair) {
-        return FX_PAIRS.contains(pair);
+        return pair != null && FX_PAIRS.contains(pair);
     }
 
     static String toTicker(String pair) {
-        if (!isFxPair(pair)) {
+        if (pair == null || !isFxPair(pair)) {
             return null;
         }
         return pair.replace("/", "").toLowerCase(Locale.ROOT);

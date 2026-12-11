@@ -87,6 +87,30 @@ class AlertEvaluationServiceTests {
 
         assertThat(summary.reason()).isEqualTo("monitoring_disabled");
         verify(marketDataService, never()).fetchLiveRates();
+
+        assertThat(service.evaluateChanged(Map.of(), Set.of()).reason()).isEqualTo("no_changes");
+        assertThat(service.evaluateChanged(Map.of(), null).reason()).isEqualTo("no_changes");
+
+        when(monitoringService.isMonitoringActive()).thenReturn(true);
+        when(monitoringService.getSettings()).thenReturn(Map.of(
+            "enable_alerts", false,
+            "trend_threshold", 2.0,
+            "detection_period", 5
+        ));
+        assertThat(service.evaluateChanged(
+            Map.of("EUR/USD", new LiveRate(1.1, 0.01, 0.5)),
+            Set.of("EUR/USD")
+        ).reason()).isEqualTo("alerts_disabled");
+
+        when(monitoringService.getSettings()).thenReturn(Map.of(
+            "enable_alerts", true,
+            "trend_threshold", 2.0,
+            "detection_period", 5
+        ));
+        when(monitoringService.getEffectivePreferences()).thenReturn(List.of());
+        EvaluationSummary empty = service.evaluateChanged(null, Set.of("GBP/USD"));
+        assertThat(empty.evaluated()).isZero();
+        verify(marketDataService, never()).fetchLiveRates();
     }
 
     @Test
