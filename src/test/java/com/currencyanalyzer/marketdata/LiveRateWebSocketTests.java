@@ -303,6 +303,61 @@ class LiveRateWebSocketTests {
         assertThat(handlerMessages).hasSize(2);
     }
 
+    @Test
+    void alertFrameGoesOnlyToThatUsersOpenSockets() throws Exception {
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(4);
+        List<String> aliceTab = new ArrayList<>();
+        List<String> aliceOtherTab = new ArrayList<>();
+        List<String> bobTab = new ArrayList<>();
+        WebSocketSession alice = openSession("alice-1", aliceTab);
+        WebSocketSession aliceAgain = openSession("alice-2", aliceOtherTab);
+        WebSocketSession bob = openSession("bob-1", bobTab);
+        when(bob.getPrincipal()).thenReturn(() -> "bob");
+        assertThat(broadcaster.register(alice)).isTrue();
+        assertThat(broadcaster.register(aliceAgain)).isTrue();
+        assertThat(broadcaster.register(bob)).isTrue();
+
+        broadcaster.pushToUsername("alice", new UserAlertNotice(
+            7, "EUR/USD", "cross_above", 0.4, 1.08, 1.10, "2026-12-11T00:00:00Z"
+        ));
+        broadcaster.pushToUsername("anonymousUser", new UserAlertNotice(
+            8, "EUR/USD", "cross_above", 0.4, 1.08, 1.10, "2026-12-11T00:00:00Z"
+        ));
+        broadcaster.pushToUsername("alice", new UserAlertNotice(
+            9, "../secret", "cross_above", 0.4, 1.08, 1.10, "2026-12-11T00:00:00Z"
+        ));
+
+        assertThat(bobTab).isEmpty();
+        assertThat(aliceTab).hasSize(1);
+        assertThat(aliceOtherTab).hasSize(1);
+        JsonNode alert = objectMapper.readTree(aliceTab.getFirst());
+        assertThat(alert.get("type").asText()).isEqualTo("alert");
+        assertThat(alert.get("alert").get("id").asLong()).isEqualTo(7);
+        assertThat(alert.get("alert").get("pair").asText()).isEqualTo("EUR/USD");
+        assertThat(alert.toString()).doesNotContain("password").doesNotContain("@").doesNotContain("secret");
+    }
+
+    @Test
+    void alertPushIgnoresBlankTargetsAndDropsASocketThatCannotSend() throws Exception {
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(4);
+        List<String> messages = new ArrayList<>();
+        WebSocketSession session = openSession("alice-closed", messages);
+        doThrow(new IOException("reset")).when(session).sendMessage(any());
+        WebSocketSession nameless = openSession("nameless", new ArrayList<>());
+        when(nameless.getPrincipal()).thenReturn(null);
+        assertThat(broadcaster.register(session)).isTrue();
+        assertThat(broadcaster.register(nameless)).isTrue();
+
+        broadcaster.pushToUsername(" ", new UserAlertNotice(1, "EUR/USD", "cross_above", 0.1, 1, 1.1, null));
+        broadcaster.pushToUsername("alice", null);
+        broadcaster.pushToUsername("alice", new UserAlertNotice(1, "nope", "cross_above", Double.NaN, 1, 1, null));
+        broadcaster.pushToUsername("alice", new UserAlertNotice(1, "EUR/USD", null, 0.1, 1, 1.1, null));
+
+        assertThat(messages).isEmpty();
+        broadcaster.publishFresh(1, Map.of("EUR/USD", EUR));
+        assertThat(messages).isEmpty();
+    }
+
     private WebSocketSession openSession(String id, List<String> messages) throws Exception {
         WebSocketSession session = mock(WebSocketSession.class);
         Principal principal = () -> "alice";

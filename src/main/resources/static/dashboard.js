@@ -258,8 +258,6 @@ async function initDashboard() {
     await loadAlertPreferences();
     await refreshData();
     connectLiveRateSocket();
-
-    setInterval(refreshData, 60000);
 }
 
 function loadPages() {
@@ -1435,24 +1433,31 @@ function populateAssetSelectors() {
 }
 
 const LIVE_RATE_SOCKET_PATH = '/ws/live-rates';
-const LIVE_RATE_SOCKET_RETRY_LIMIT = 3;
+const LIVE_RATE_SOCKET_RETRY_MS = 2000;
+const LIVE_RATE_SOCKET_RETRY_MAX_MS = 30000;
 let liveRateSocket = null;
-let liveRateSocketFailures = 0;
+let liveRateSocketAttempt = 0;
 let liveRateSocketRetryTimer = null;
 
 function liveRateSocketIsOpen() {
     return !!liveRateSocket && liveRateSocket.readyState === WebSocket.OPEN;
 }
 
-function connectLiveRateSocket() {
-    if (liveRateSocketFailures >= LIVE_RATE_SOCKET_RETRY_LIMIT) {
-        return;
+function scheduleLiveRateSocketRetry() {
+    if (liveRateSocketRetryTimer) {
+        window.clearTimeout(liveRateSocketRetryTimer);
     }
+    const exponent = Math.min(liveRateSocketAttempt, 4);
+    const delay = Math.min(LIVE_RATE_SOCKET_RETRY_MAX_MS, LIVE_RATE_SOCKET_RETRY_MS * (2 ** exponent));
+    liveRateSocketAttempt += 1;
+    liveRateSocketRetryTimer = window.setTimeout(connectLiveRateSocket, delay);
+}
+
+function connectLiveRateSocket() {
     if (liveRateSocket && (liveRateSocket.readyState === WebSocket.OPEN || liveRateSocket.readyState === WebSocket.CONNECTING)) {
         return;
     }
     if (typeof WebSocket !== 'function') {
-        liveRateSocketFailures = LIVE_RATE_SOCKET_RETRY_LIMIT;
         return;
     }
     const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1460,27 +1465,26 @@ function connectLiveRateSocket() {
     try {
         socket = new WebSocket(scheme + '//' + window.location.host + LIVE_RATE_SOCKET_PATH);
     } catch (error) {
-        liveRateSocketFailures = LIVE_RATE_SOCKET_RETRY_LIMIT;
+        scheduleLiveRateSocketRetry();
         return;
     }
     // No subscribe frame: a missing subscription receives the same pairs as GET /api/live-rates.
     liveRateSocket = socket;
+    socket.onopen = function () {
+        liveRateSocketAttempt = 0;
+    };
     socket.onmessage = function (event) {
         applyLiveRateSocketMessage(event.data);
     };
     socket.onclose = function () {
+        if (liveRateSocket !== socket && liveRateSocket !== null) {
+            return;
+        }
         if (liveRateSocket === socket) {
             liveRateSocket = null;
         }
-        liveRateSocketFailures += 1;
-        if (liveRateSocketFailures >= LIVE_RATE_SOCKET_RETRY_LIMIT) {
-            fetchLiveRates();
-            return;
-        }
-        if (liveRateSocketRetryTimer) {
-            window.clearTimeout(liveRateSocketRetryTimer);
-        }
-        liveRateSocketRetryTimer = window.setTimeout(connectLiveRateSocket, 2000);
+        fetchLiveRates();
+        scheduleLiveRateSocketRetry();
     };
 }
 
@@ -1583,7 +1587,16 @@ function applyLiveRateSocketMessage(raw) {
     } catch (error) {
         return;
     }
-    if (!payload || payload.type === 'error' || !payload.rates || typeof payload.rates !== 'object' || Array.isArray(payload.rates)) {
+    if (!payload || payload.type === 'error') {
+        return;
+    }
+    if (payload.type === 'alert') {
+        if (typeof refreshAlertsV2 === 'function') {
+            refreshAlertsV2();
+        }
+        return;
+    }
+    if (!payload.rates || typeof payload.rates !== 'object' || Array.isArray(payload.rates)) {
         return;
     }
     const normalized = normalizeLiveRateQuotes(payload.rates);
@@ -1597,8 +1610,7 @@ function applyLiveRateSocketMessage(raw) {
     finishLiveRateView();
 }
 
-// Quotes are loaded on request and cached. This GET is that refresh.
-// An open socket paints the push; a failed socket paints this response instead.
+// REST fills the numbers only while the socket is down. An open socket paints the push.
 async function fetchLiveRates() {
     const socketWasOpen = liveRateSocketIsOpen();
     const rates = await fetchAPI('/api/live-rates');
