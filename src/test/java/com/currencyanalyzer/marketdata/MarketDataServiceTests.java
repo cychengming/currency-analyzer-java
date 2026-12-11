@@ -501,6 +501,89 @@ class MarketDataServiceTests {
         fallbackServer.verify();
     }
 
+    @Test
+    void defaultLiveSetOmitsGrainsAndKeepsTheFxAndBenchmarkPairs() {
+        MarketDataService service = new MarketDataService(
+            RestClient.builder(),
+            Clock.systemUTC(),
+            "",
+            60,
+            300,
+            (generation, snapshot) -> {
+            }
+        );
+
+        assertThat(service.configuredPairs()).containsExactly(
+            "EUR/USD", "GBP/USD", "USD/JPY", "USD/CHF", "AUD/USD", "USD/CAD", "NZD/USD", "USD/CNY",
+            "GOLD/USD", "SILVER/USD", "COPPER/USD",
+            "WTI/USD", "BRENT/USD", "NDX/USD", "SPX/USD"
+        );
+    }
+
+    @Test
+    void streamedMidKeepsChangeAtZeroUntilAPreviousCloseExistsAndSkipsDuplicates() {
+        List<Long> generations = new ArrayList<>();
+        List<Map<String, LiveRate>> published = new ArrayList<>();
+        MarketDataService service = new MarketDataService(
+            RestClient.builder().build(),
+            FIXED_CLOCK,
+            List.of("EUR/USD"),
+            new LiveRateCache(Duration.ofSeconds(60), Ticker.systemTicker()),
+            (generation, snapshot) -> {
+                generations.add(generation);
+                published.add(Map.copyOf(snapshot));
+            }
+        );
+
+        service.ingestStreamedMid("eur/usd", 1.10);
+        service.ingestStreamedMid("EUR/USD", 1.10);
+        service.ingestStreamedMid("EUR/USD", 1.11);
+        service.ingestStreamedMid("GOLD/USD", 2000);
+
+        assertThat(generations).containsExactly(1L, 2L);
+        assertThat(published.get(0).get("EUR/USD")).isEqualTo(new LiveRate(1.1, 0, 0));
+        assertThat(published.get(1).get("EUR/USD")).isEqualTo(new LiveRate(1.11, 0, 0));
+    }
+
+    @Test
+    void streamedMidUsesTheYahooPreviousCloseInsteadOfTheLastTick() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://query1.finance.yahoo.com/v8/finance/chart/EURUSD%3DX?range=5d&interval=1d"))
+            .andRespond(withSuccess("""
+                {
+                  "chart": {
+                    "result": [{
+                      "meta": {
+                        "regularMarketPrice": 1.0950,
+                        "previousClose": 1.0900,
+                        "chartPreviousClose": 1.0880
+                      },
+                      "indicators": { "quote": [{ "close": [1.0880, 1.0900, 1.0950] }] }
+                    }]
+                  }
+                }
+                """, MediaType.APPLICATION_JSON));
+
+        List<Map<String, LiveRate>> published = new ArrayList<>();
+        MarketDataService service = new MarketDataService(
+            builder.build(),
+            FIXED_CLOCK,
+            List.of("EUR/USD"),
+            new LiveRateCache(Duration.ofSeconds(60), Ticker.systemTicker()),
+            (generation, snapshot) -> published.add(Map.copyOf(snapshot))
+        );
+
+        assertThat(service.fetchLiveRates().get("EUR/USD")).isEqualTo(new LiveRate(1.095, 0.005, 0.46));
+        published.clear();
+        service.ingestStreamedMid("EUR/USD", 1.1000);
+        service.ingestStreamedMid("EUR/USD", 1.1000);
+
+        assertThat(published).hasSize(1);
+        assertThat(published.getFirst().get("EUR/USD")).isEqualTo(new LiveRate(1.1, 0.01, 0.92));
+        server.verify();
+    }
+
     private static MarketDataService serviceWithMockYahooResponse(
         String encodedSymbol,
         List<String> pairs,

@@ -303,6 +303,40 @@ class LiveRateWebSocketTests {
         assertThat(handlerMessages).hasSize(2);
     }
 
+    @Test
+    void alertFrameGoesOnlyToThatUsersOpenSockets() throws Exception {
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(4);
+        List<String> aliceTab = new ArrayList<>();
+        List<String> aliceOtherTab = new ArrayList<>();
+        List<String> bobTab = new ArrayList<>();
+        WebSocketSession alice = openSession("alice-1", aliceTab);
+        WebSocketSession aliceAgain = openSession("alice-2", aliceOtherTab);
+        WebSocketSession bob = openSession("bob-1", bobTab);
+        when(bob.getPrincipal()).thenReturn(() -> "bob");
+        assertThat(broadcaster.register(alice)).isTrue();
+        assertThat(broadcaster.register(aliceAgain)).isTrue();
+        assertThat(broadcaster.register(bob)).isTrue();
+
+        broadcaster.pushToUsername("alice", new UserAlertNotice(
+            7, "EUR/USD", "cross_above", 0.4, 1.08, 1.10, "2026-12-11T00:00:00Z"
+        ));
+        broadcaster.pushToUsername("anonymousUser", new UserAlertNotice(
+            8, "EUR/USD", "cross_above", 0.4, 1.08, 1.10, "2026-12-11T00:00:00Z"
+        ));
+        broadcaster.pushToUsername("alice", new UserAlertNotice(
+            9, "../secret", "cross_above", 0.4, 1.08, 1.10, "2026-12-11T00:00:00Z"
+        ));
+
+        assertThat(bobTab).isEmpty();
+        assertThat(aliceTab).hasSize(1);
+        assertThat(aliceOtherTab).hasSize(1);
+        JsonNode alert = objectMapper.readTree(aliceTab.getFirst());
+        assertThat(alert.get("type").asText()).isEqualTo("alert");
+        assertThat(alert.get("alert").get("id").asLong()).isEqualTo(7);
+        assertThat(alert.get("alert").get("pair").asText()).isEqualTo("EUR/USD");
+        assertThat(alert.toString()).doesNotContain("password").doesNotContain("@").doesNotContain("secret");
+    }
+
     private WebSocketSession openSession(String id, List<String> messages) throws Exception {
         WebSocketSession session = mock(WebSocketSession.class);
         Principal principal = () -> "alice";

@@ -3,9 +3,11 @@ package com.currencyanalyzer.alerts;
 import com.currencyanalyzer.alerts.AlertEvaluationService.EvaluationSummary;
 import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
 import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertPreference;
+import com.currencyanalyzer.auth.UserRepository;
 import com.currencyanalyzer.marketdata.HistoricalPoint;
 import com.currencyanalyzer.marketdata.LiveRate;
 import com.currencyanalyzer.marketdata.MarketDataService;
+import com.currencyanalyzer.marketdata.UserAlertPush;
 import com.currencyanalyzer.pubsub.AlertEventPublisher;
 import com.currencyanalyzer.pubsub.AlertTriggeredEvent;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +21,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -26,6 +29,7 @@ import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -73,7 +77,22 @@ class AlertEvaluationServiceTests {
     }
 
     @Test
+    void changedQuotesDoNotFetchAndDoNotRunWhenMonitoringIsOff() {
+        when(monitoringService.isMonitoringActive()).thenReturn(false);
+
+        EvaluationSummary summary = service.evaluateChanged(
+            Map.of("EUR/USD", new LiveRate(1.1, 0.01, 0.5)),
+            Set.of("EUR/USD")
+        );
+
+        assertThat(summary.reason()).isEqualTo("monitoring_disabled");
+        verify(marketDataService, never()).fetchLiveRates();
+    }
+
+    @Test
     void evaluatesPercentageChangePriceThresholdAndMovingAverageCrossoverRules() {
+        UserAlertPush push = mock(UserAlertPush.class);
+        service.bindUserAlertDelivery(mock(UserRepository.class), push);
         when(monitoringService.isMonitoringActive()).thenReturn(true);
         when(monitoringService.getSettings()).thenReturn(Map.of(
             "enable_alerts", true,
@@ -147,6 +166,7 @@ class AlertEvaluationServiceTests {
         verify(eventPublisher).publish(AlertTriggeredEvent.from(eurAlert));
         verify(repository, never()).insertAlert(eq("GOLD/USD"), anyDouble(), anyDouble(), anyDouble(), any(), anyString(), anyDouble(), anyDouble());
         verify(repository, never()).insertAlert(eq("USD/JPY"), anyDouble(), anyDouble(), anyDouble(), any(), anyString(), anyDouble(), anyDouble());
+        verify(push, never()).pushToUsername(any(), any());
     }
 
     @Test
