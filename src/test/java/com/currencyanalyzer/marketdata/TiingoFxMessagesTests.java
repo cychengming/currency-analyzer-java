@@ -31,6 +31,17 @@ class TiingoFxMessagesTests {
         assertThat(TiingoFxMessages.pairFromTicker("eurusd")).isEqualTo("EUR/USD");
         assertThat(TiingoFxMessages.toTicker("GBP/USD")).isEqualTo("gbpusd");
         assertThat(TiingoFxMessages.toTicker("GOLD/USD")).isNull();
+        assertThat(TiingoFxMessages.toTicker(null)).isNull();
+        assertThat(TiingoFxMessages.pairFromTicker(null)).isNull();
+        assertThat(TiingoFxMessages.pairFromTicker("eur usd!")).isNull();
+        assertThat(TiingoFxMessages.pairFromTicker("EUR")).isNull();
+        assertThat(TiingoFxMessages.parseQuote(null)).isEmpty();
+        assertThat(TiingoFxMessages.parseQuote(" ")).isEmpty();
+        assertThat(TiingoFxMessages.parseQuote("x".repeat(70_000))).isEmpty();
+        assertThat(TiingoFxMessages.parseQuote("{\"messageType\":\"A\"}")).isEmpty();
+        assertThat(TiingoFxMessages.parseQuote("{\"messageType\":\"A\",\"data\":[\"Q\",null,\"d\",1,1,\"nope\"]}")).isEmpty();
+        assertThat(TiingoFxMessages.subscribeJson(null, null)).contains("\"authorization\":\"\"");
+        assertThat(TiingoFxMessages.subscribeJson("token", List.of(" ", "eurusd"))).contains("eurusd");
     }
 
     @Test

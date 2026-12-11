@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Outbound Tiingo FX websocket. It runs only while this process is alive.
@@ -39,24 +40,41 @@ public class TiingoFxClient implements SmartLifecycle {
     private final MarketDataService marketDataService;
     private final String apiKey;
     private final URI endpoint;
+    private final SessionConnector connector;
+    private final long configuredRetryDelayMs;
+    private final long sessionPollMs;
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicBoolean streaming = new AtomicBoolean();
+    private final AtomicInteger failures = new AtomicInteger();
     private volatile ExecutorService loop;
     private volatile WebSocket socket;
-    private volatile int failures;
 
     @Autowired
     public TiingoFxClient(
         MarketDataService marketDataService,
         @Value("${app.market.tiingo-api-key:}") String apiKey
     ) {
-        this(marketDataService, apiKey, URI.create(TiingoFxMessages.ENDPOINT));
+        this(marketDataService, apiKey, URI.create(TiingoFxMessages.ENDPOINT), TiingoFxClient::openSocket, -1L, 1_000L);
     }
 
     TiingoFxClient(MarketDataService marketDataService, String apiKey, URI endpoint) {
+        this(marketDataService, apiKey, endpoint, TiingoFxClient::openSocket, -1L, 1_000L);
+    }
+
+    TiingoFxClient(
+        MarketDataService marketDataService,
+        String apiKey,
+        URI endpoint,
+        SessionConnector connector,
+        long configuredRetryDelayMs,
+        long sessionPollMs
+    ) {
         this.marketDataService = marketDataService;
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.endpoint = endpoint;
+        this.connector = connector;
+        this.configuredRetryDelayMs = configuredRetryDelayMs;
+        this.sessionPollMs = Math.max(1L, sessionPollMs);
     }
 
     static long retryDelayMs(int previousFailures) {
@@ -132,21 +150,12 @@ public class TiingoFxClient implements SmartLifecycle {
 
     private void openSession(List<String> tickers) throws InterruptedException {
         CompletableFuture<Void> closed = new CompletableFuture<>();
-        HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10));
-        InetSocketAddress proxy = MarketDataService.resolveProxyAddress();
-        if (proxy != null) {
-            builder.proxy(ProxySelector.of(proxy));
-        }
-        WebSocket webSocket = builder.build()
-            .newWebSocketBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
-            .buildAsync(endpoint, new QuoteListener(closed, tickers))
-            .join();
+        WebSocket webSocket = connector.open(endpoint, new QuoteListener(closed, tickers));
         this.socket = webSocket;
         try {
             while (running.get() && !closed.isDone()) {
                 try {
-                    closed.get(1, TimeUnit.SECONDS);
+                    closed.get(sessionPollMs, TimeUnit.MILLISECONDS);
                 } catch (TimeoutException ignored) {
                     // The session is still open. Keep waiting until it closes or the process stops.
                 }
@@ -162,9 +171,24 @@ public class TiingoFxClient implements SmartLifecycle {
         }
     }
 
+    static WebSocket openSocket(URI endpoint, WebSocket.Listener listener) {
+        HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10));
+        InetSocketAddress proxy = MarketDataService.resolveProxyAddress();
+        if (proxy != null) {
+            builder.proxy(ProxySelector.of(proxy));
+        }
+        return builder.build()
+            .newWebSocketBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .buildAsync(endpoint, listener)
+            .join();
+    }
+
     private boolean sleepBeforeRetry() {
-        long delayMs = retryDelayMs(failures);
-        failures++;
+        long delayMs = configuredRetryDelayMs < 0
+            ? retryDelayMs(failures.get())
+            : configuredRetryDelayMs;
+        failures.incrementAndGet();
         try {
             Thread.sleep(delayMs);
             return true;
@@ -236,7 +260,7 @@ public class TiingoFxClient implements SmartLifecycle {
                     String message = text.toString();
                     text.setLength(0);
                     TiingoFxMessages.parseQuote(message).ifPresent(quote -> {
-                        failures = 0;
+                        failures.set(0);
                         marketDataService.ingestStreamedMid(quote.pair(), quote.mid());
                     });
                 }
@@ -256,10 +280,16 @@ public class TiingoFxClient implements SmartLifecycle {
 
         @Override
         public void onError(WebSocket webSocket, Throwable error) {
-            log.warn("Tiingo FX socket error ({})", error.getClass().getSimpleName());
+            Throwable cause = error == null ? new IllegalStateException("tiingo") : error;
+            log.warn("Tiingo FX socket error ({})", cause.getClass().getSimpleName());
             streaming.set(false);
             marketDataService.setFxStreamActive(false);
-            closed.complete(null);
+            closed.completeExceptionally(cause);
         }
+    }
+
+    @FunctionalInterface
+    interface SessionConnector {
+        WebSocket open(URI endpoint, WebSocket.Listener listener);
     }
 }

@@ -48,4 +48,25 @@ class LiveQuoteAlertListenerTests {
         verify(evaluationService).evaluateChanged(latest.rates(), latest.changedPairs());
         verify(scheduler).shutdownNow();
     }
+
+    @Test
+    void evaluationAndSchedulingFailuresStayInsideTheListener() {
+        when(scheduler.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class)))
+            .thenThrow(new java.util.concurrent.RejectedExecutionException("stopped"))
+            .thenReturn(mock(ScheduledFuture.class));
+        LiveQuoteAlertListener listener = new LiveQuoteAlertListener(evaluationService, -5, scheduler);
+        LiveQuotesUpdated event = new LiveQuotesUpdated(
+            Map.of("EUR/USD", new LiveRate(1.1, 0, 0)),
+            Set.of("EUR/USD")
+        );
+
+        listener.onQuotes(null);
+        listener.onQuotes(event);
+        org.mockito.Mockito.doThrow(new IllegalStateException("db")).when(evaluationService)
+            .evaluateChanged(event.rates(), event.changedPairs());
+        listener.onQuotes(event);
+        listener.drain();
+
+        verify(evaluationService).evaluateChanged(event.rates(), event.changedPairs());
+    }
 }
