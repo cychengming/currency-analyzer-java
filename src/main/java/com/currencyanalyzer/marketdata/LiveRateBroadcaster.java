@@ -10,6 +10,7 @@ import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
 import java.io.IOException;
+import java.security.Principal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * change, and changePercent. Client text is never forwarded.
  */
 @Component
-public class LiveRateBroadcaster implements LiveRatePublisher {
+public class LiveRateBroadcaster implements LiveRatePublisher, UserAlertPush {
 
     static final String ERROR_SUBSCRIPTION = "Invalid subscription";
     static final String ERROR_UNAVAILABLE = "Live rates unavailable";
@@ -58,7 +59,7 @@ public class LiveRateBroadcaster implements LiveRatePublisher {
             if (!clients.containsKey(session.getId()) && clients.size() >= maxClients) {
                 return false;
             }
-            clients.put(session.getId(), new Client(session));
+            clients.put(session.getId(), new Client(session, principalName(session)));
             return true;
         }
     }
@@ -178,6 +179,54 @@ public class LiveRateBroadcaster implements LiveRatePublisher {
         return quotes;
     }
 
+    @Override
+    public void pushToUsername(String username, UserAlertNotice notice) {
+        if (username == null || username.isBlank() || "anonymousUser".equals(username) || notice == null) {
+            return;
+        }
+        String pair = LiveRateSubscriptions.normalizePair(notice.pair());
+        if (pair == null
+            || !Double.isFinite(notice.percentChange())
+            || !Double.isFinite(notice.oldRate())
+            || !Double.isFinite(notice.newRate())) {
+            return;
+        }
+        Map<String, Object> alert = new LinkedHashMap<>();
+        alert.put("id", notice.id());
+        alert.put("pair", pair);
+        alert.put("alertType", notice.alertType() == null ? "" : notice.alertType());
+        alert.put("percentChange", notice.percentChange());
+        alert.put("oldRate", notice.oldRate());
+        alert.put("newRate", notice.newRate());
+        alert.put("timestamp", notice.timestamp() == null ? "" : notice.timestamp());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("type", "alert");
+        payload.put("alert", alert);
+        String json;
+        try {
+            json = objectMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException exception) {
+            return;
+        }
+        List<Client> failed = new ArrayList<>();
+        for (Client client : clients.values()) {
+            if (username.equals(client.username) && !client.send(json)) {
+                failed.add(client);
+            }
+        }
+        for (Client client : failed) {
+            unregister(client.session);
+        }
+    }
+
+    private static String principalName(WebSocketSession session) {
+        Principal principal = session.getPrincipal();
+        if (principal == null || principal.getName() == null) {
+            return "";
+        }
+        return principal.getName();
+    }
+
     private static Map<String, LiveRate> changedRates(Map<String, LiveRate> previous, Map<String, LiveRate> next) {
         Map<String, LiveRate> changed = new LinkedHashMap<>();
         for (Map.Entry<String, LiveRate> entry : next.entrySet()) {
@@ -253,11 +302,13 @@ public class LiveRateBroadcaster implements LiveRatePublisher {
 
     private static final class Client {
         private final WebSocketSession session;
+        private final String username;
         private final Object sendLock = new Object();
         private volatile Selection selection = Selection.all();
 
-        private Client(WebSocketSession session) {
+        private Client(WebSocketSession session, String username) {
             this.session = session;
+            this.username = username == null ? "" : username;
         }
 
         private boolean send(String json) {

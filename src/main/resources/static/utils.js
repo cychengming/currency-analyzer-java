@@ -6,9 +6,9 @@ const DASHBOARD_ONBOARDING_KEY = 'currencyAnalyzer.onboardingDismissed';
 // Unified asset list — single source of truth for all pages.
 // When liveRates are available they take precedence; this is the fallback.
 const DEFAULT_PAIRS = [
-    'EUR/USD', 'GBP/USD', 'USD/JPY', 'USD/CHF', 'AUD/USD', 'USD/CAD', 'NZD/USD',
-    'GOLD/USD', 'SILVER/USD', 'COPPER/USD', 'WHEAT/USD', 'SOYBEAN/USD', 'CORN/USD',
-    'WTI/USD', 'BRENT/USD', 'NDX/USD'
+    'EUR/USD', 'GBP/USD', 'USD/JPY', 'USD/CHF', 'AUD/USD', 'USD/CAD', 'NZD/USD', 'USD/CNY',
+    'GOLD/USD', 'SILVER/USD', 'COPPER/USD',
+    'WTI/USD', 'BRENT/USD', 'NDX/USD', 'SPX/USD'
 ];
 
 /**
