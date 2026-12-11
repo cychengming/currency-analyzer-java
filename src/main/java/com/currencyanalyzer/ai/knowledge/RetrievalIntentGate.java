@@ -64,6 +64,26 @@ public final class RetrievalIntentGate {
         return true;
     }
 
+    /**
+     * Quote and indicator turns use temperature 0. A market cue wins even when the same
+     * message also asks for an explanation ("explain RSI on EUR/USD"). A bare pair such as
+     * "What is EUR/USD now?" is still a quote. Alert commands and knowledge questions
+     * without a market cue stay on the explanatory temperature.
+     */
+    public static boolean prefersDeterministicSampling(String latestUserMessage) {
+        if (latestUserMessage == null || latestUserMessage.isBlank()) {
+            return false;
+        }
+        String lower = latestUserMessage.toLowerCase(Locale.ROOT).trim();
+        if (containsAnyCue(lower, MARKET_OPERATIONAL_CUES)) {
+            return true;
+        }
+        if (containsAnyCue(lower, KNOWLEDGE_CUES) || containsAnyCue(lower, ALERT_OPERATIONAL_CUES)) {
+            return false;
+        }
+        return MARKET_PAIR.matcher(latestUserMessage).find();
+    }
+
     private static boolean containsAnyCue(String lowerText, List<String> cues) {
         for (String cue : cues) {
             if (lowerText.contains(cue)) {

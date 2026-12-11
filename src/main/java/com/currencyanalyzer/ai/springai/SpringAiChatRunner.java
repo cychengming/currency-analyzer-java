@@ -1,5 +1,6 @@
 package com.currencyanalyzer.ai.springai;
 
+import com.currencyanalyzer.ai.chat.AiAssistantProperties;
 import com.currencyanalyzer.ai.chat.AiMetrics;
 import com.currencyanalyzer.ai.mcp.client.McpClientToolGateway;
 import com.currencyanalyzer.ai.provider.AiProviderException;
@@ -138,11 +139,23 @@ public class SpringAiChatRunner {
         BooleanSupplier cancelled,
         String requestedModel
     ) {
+        answer(system, history, listener, cancelled, requestedModel, AiAssistantProperties.DEFAULT_TEMPERATURE);
+    }
+
+    public void answer(
+        String system,
+        List<PriorMessage> history,
+        StreamListener listener,
+        BooleanSupplier cancelled,
+        String requestedModel,
+        double temperature
+    ) {
         String activeModel = requestedModel == null || requestedModel.isBlank() ? model : requestedModel.trim();
         ChatModel chatModel = chatModels.getIfAvailable();
         if (chatModel == null) {
             throw new AiProviderException(missingKeyMessage(activeModel));
         }
+        ModelTurn sampling = new ModelTurn(activeModel, AiAssistantProperties.clampTemperature(temperature));
         List<Message> messages = new ArrayList<>();
         messages.add(new SystemMessage(system == null ? "" : system));
         for (PriorMessage prior : history) {
@@ -154,14 +167,14 @@ public class SpringAiChatRunner {
         Round lastRound = null;
         for (int round = 0; round < MAX_TOOL_ROUNDS && !cancelled.getAsBoolean(); round++) {
             boolean forceAnswer = usedTools && round == MAX_TOOL_ROUNDS - 1;
-            lastRound = streamRound(chatModel, messages, !forceAnswer, true, counting, cancelled, activeModel);
+            lastRound = streamRound(chatModel, messages, !forceAnswer, true, counting, cancelled, sampling);
             if (!lastRound.calledTool()) {
                 break;
             }
             usedTools = true;
         }
         if (lastRound != null && !cancelled.getAsBoolean() && needsAnotherPass(textCount, lastRound)) {
-            finishIncompleteAnswer(chatModel, messages, lastRound, counting, cancelled, textCount, activeModel);
+            finishIncompleteAnswer(chatModel, messages, lastRound, counting, cancelled, textCount, sampling);
         }
     }
 
@@ -192,10 +205,10 @@ public class SpringAiChatRunner {
         StreamListener listener,
         BooleanSupplier cancelled,
         TextCount textCount,
-        String activeModel
+        ModelTurn sampling
     ) {
         boolean clipped = textCount.chars > 0;
-        String provider = providerName(activeModel);
+        String provider = providerName(sampling.model());
         if (clipped) {
             log.warn(
                 "{} cut the answer off at the output limit (finish_reason={}, answer_chars={}). Continuing with thinking disabled.",
@@ -216,7 +229,7 @@ public class SpringAiChatRunner {
             );
             messages.add(new UserMessage(ANSWER_NUDGE));
         }
-        Round retry = streamRound(chatModel, messages, false, false, listener, cancelled, activeModel);
+        Round retry = streamRound(chatModel, messages, false, false, listener, cancelled, sampling);
         if (!cancelled.getAsBoolean() && (textCount.chars == 0 || lengthLimited(retry.finishReason()))) {
             log.warn(
                 "{} continuation still did not finish the answer (finish_reason={}, answer_chars={})",
@@ -234,9 +247,9 @@ public class SpringAiChatRunner {
         boolean thinking,
         StreamListener listener,
         BooleanSupplier cancelled,
-        String activeModel
+        ModelTurn sampling
     ) {
-        DeepSeekChatOptions options = options(includeTools, thinking, activeModel);
+        DeepSeekChatOptions options = options(includeTools, thinking, sampling.model(), sampling.temperature());
         Prompt prompt = new Prompt(messages, options);
         StringBuilder rawText = new StringBuilder();
         StringBuilder visibleText = new StringBuilder();
@@ -277,12 +290,12 @@ public class SpringAiChatRunner {
             }
             log.warn(
                 "AI provider {} failed for model {} ({}): {}",
-                providerName(activeModel),
-                activeModel,
+                providerName(sampling.model()),
+                sampling.model(),
                 exception.getClass().getSimpleName(),
                 safeErrorSummary(exception)
             );
-            throw new AiProviderException("Unable to communicate with " + providerName(activeModel), exception);
+            throw new AiProviderException("Unable to communicate with " + providerName(sampling.model()), exception);
         }
         streamFilter.finish(clean -> emitVisible(clean, visibleText, listener));
         listener.onUsage(usage[0], usage[1]);
@@ -296,7 +309,7 @@ public class SpringAiChatRunner {
         if (calls.isEmpty() && DsmlToolCallSanitizer.containsDsml(rawText.toString())) {
             calls = DsmlToolCallSanitizer.extractToolCalls(rawText.toString(), readOnlyRegisteredToolNames());
             if (!calls.isEmpty()) {
-                aiMetrics.recordDsmlRecovery(activeModel, calls.size());
+                aiMetrics.recordDsmlRecovery(sampling.model(), calls.size());
                 log.warn("Recovered {} read-only tool call(s) from leaked DeepSeek DSML text output.", calls.size());
             }
         }
@@ -409,10 +422,16 @@ public class SpringAiChatRunner {
         }
     }
 
-    private DeepSeekChatOptions options(boolean includeTools, boolean thinking, String activeModel) {
+    private DeepSeekChatOptions options(
+        boolean includeTools,
+        boolean thinking,
+        String activeModel,
+        double temperature
+    ) {
         DeepSeekChatOptions.Builder builder = DeepSeekChatOptions.builder()
             .model(activeModel)
             .maxTokens(maxOutputTokens)
+            .temperature(temperature)
             .toolCallbacks(toolCallbacks())
             .toolChoice(includeTools ? "auto" : "none");
         if (thinking) {
@@ -487,6 +506,9 @@ public class SpringAiChatRunner {
     }
 
     public record PriorMessage(String role, String content, String reasoning) {
+    }
+
+    private record ModelTurn(String model, double temperature) {
     }
 
     private record Round(boolean calledTool, String reasoning, String answer, String finishReason) {

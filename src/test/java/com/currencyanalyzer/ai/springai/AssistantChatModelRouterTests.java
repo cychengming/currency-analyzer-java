@@ -42,12 +42,14 @@ class AssistantChatModelRouterTests {
         DeepSeekChatOptions geminiRequest = DeepSeekChatOptions.builder()
             .model("gemini-2.5-flash")
             .maxTokens(128)
+            .temperature(0.0)
             .toolChoice("none")
             .build();
         router.call(new Prompt(List.of(new UserMessage("Hi")), geminiRequest));
         GoogleGenAiChatOptions routed = assertInstanceOf(GoogleGenAiChatOptions.class, gemini.prompt.getOptions());
         assertEquals("gemini-2.5-flash", routed.getModel());
         assertEquals(128, routed.getMaxTokens());
+        assertEquals(0.0, routed.getTemperature(), 0.0);
         assertEquals(GoogleGenAiChatOptions.ToolChoice.Mode.NONE, routed.getToolChoice().mode());
 
         AssistantChatModelRouter geminiMissing = new AssistantChatModelRouter(deepSeek, null, catalog);

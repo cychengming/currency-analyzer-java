@@ -86,6 +86,8 @@ app:
     request-timeout-seconds: ${AI_REQUEST_TIMEOUT_SECONDS:60}
     max-concurrent-per-user: ${AI_MAX_CONCURRENT_PER_USER:2}
     max-concurrent-global: ${AI_MAX_CONCURRENT_GLOBAL:32}
+    temperature: ${AI_TEMPERATURE:0.2}
+    quote-temperature: ${AI_QUOTE_TEMPERATURE:0.0}
     usage:
       daily-request-limit: ${AI_DAILY_REQUEST_LIMIT:0}
       daily-token-limit: ${AI_DAILY_TOKEN_LIMIT:0}

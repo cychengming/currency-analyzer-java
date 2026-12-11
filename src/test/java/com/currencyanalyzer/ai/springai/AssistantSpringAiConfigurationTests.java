@@ -7,6 +7,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.beans.factory.DisposableBean;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -48,6 +49,8 @@ class AssistantSpringAiConfigurationTests {
         assertNotNull(slashed);
         assertNotNull(gemini);
         assertNotNull(embeddingModel);
+        assertEquals(0.2, plain.getOptions().getTemperature(), 0.0);
+        assertEquals(0.2, gemini.getOptions().getTemperature(), 0.0);
         if (gemini instanceof DisposableBean disposable) {
             disposable.destroy();
         }
@@ -61,9 +64,27 @@ class AssistantSpringAiConfigurationTests {
             5,
             " ",
             " ",
+            0.0,
             catalog
         );
         assertNotNull(routed);
+        assertEquals(0.0, routed.getOptions().getTemperature(), 0.0);
+        ChatModel deepSeekAbsent = configuration.assistantChatModel(
+            "https://api.deepseek.com",
+            " ",
+            "deepseek-flash",
+            32,
+            5,
+            "test-key",
+            "gemini-2.5-flash",
+            3.0,
+            catalog
+        );
+        assertNotNull(deepSeekAbsent);
+        assertEquals(2.0, deepSeekAbsent.getOptions().getTemperature(), 0.0);
+        if (deepSeekAbsent instanceof DisposableBean disposable) {
+            disposable.destroy();
+        }
         if (routed instanceof DisposableBean disposable) {
             disposable.destroy();
         }

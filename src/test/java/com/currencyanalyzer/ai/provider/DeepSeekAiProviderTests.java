@@ -8,7 +8,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -68,6 +71,7 @@ class DeepSeekAiProviderTests {
             assertTrue(requestBody.get().contains("\"model\":\"deepseek-flash\""));
             assertTrue(requestBody.get().contains("\"stream\":true"));
             assertTrue(requestBody.get().contains("include_usage"));
+            assertTrue(requestBody.get().contains("\"temperature\":0.2"));
             assertTrue(requestBody.get().contains("\"thinking\":{\"type\":\"enabled\"}"));
             assertEquals(List.of("First ", "think."), reasoning);
             assertEquals(List.of("Hello ", "there."), deltas);
@@ -94,6 +98,34 @@ class DeepSeekAiProviderTests {
         );
 
         assertEquals(AiProviderException.DEEPSEEK_KEY_MISSING, exception.getMessage());
+        assertThrows(
+            AiProviderException.class,
+            () -> provider.stream(List.of(), ignored -> { }, ignored -> { }, () -> false, false, 0.0)
+        );
+    }
+
+    @Test
+    void temperatureOverloadsDelegateWhenTheProviderDoesNotSendTemperature() {
+        AtomicBoolean streamed = new AtomicBoolean();
+        AiProvider provider = new AiProvider() {
+            @Override
+            public void stream(
+                List<AiProvider.Message> messages,
+                Consumer<String> onText,
+                Consumer<String> onReasoning,
+                BooleanSupplier isCancelled
+            ) {
+                streamed.set(true);
+            }
+        };
+
+        provider.stream(List.of(), ignored -> { }, ignored -> { }, () -> false, false, 0.0);
+        assertTrue(streamed.get());
+        assertEquals(AiProvider.Completion.NONE, provider.complete(List.of(), List.of(), () -> false, 0.2));
+        assertEquals(
+            AiProvider.ModelUsage.NONE,
+            provider.consume(List.of(), ignored -> { }, ignored -> { }, () -> false, true, 0.0)
+        );
     }
 
     @Test
@@ -129,10 +161,12 @@ class DeepSeekAiProviderTests {
                     "Read quotes",
                     Map.of("type", "object")
                 )),
-                () -> false
+                () -> false,
+                0.0
             );
 
             assertTrue(requestBody.get().contains("\"tool_choice\":\"auto\""));
+            assertTrue(requestBody.get().contains("\"temperature\":0.0"));
             assertEquals("call-1", completion.toolCalls().getFirst().id());
             assertEquals("get_live_rates", completion.toolCalls().getFirst().name());
             assertEquals("{}", completion.toolCalls().getFirst().argumentsJson());
