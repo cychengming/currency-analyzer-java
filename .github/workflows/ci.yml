@@ -23,14 +23,14 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
-      # mvnw downloads apache-maven-*-bin.zip with one wget and no retry.
-      # A transient failure talking to repo.maven.apache.org aborts verify
-      # before compile or tests (run 46571567286). Retry only that fetch.
+      # mvnw tries wget, then curl, then Java. A short Maven Central blip
+      # still aborts verify before compile or tests (run 46571567286).
+      # Retry only that fetch.
       - name: Install Maven distribution
         shell: bash
         run: |
-          attempts=3
-          delay_seconds=5
+          attempts=6
+          delay_seconds=10
           for attempt in $(seq 1 "$attempts"); do
             log=$(mktemp)
             if ./mvnw -B -ntp -v >"$log" 2>&1; then
@@ -51,6 +51,10 @@ jobs:
             fi
             echo "Maven distribution download failed (attempt ${attempt}/${attempts}); retrying in ${delay_seconds}s." >&2
             sleep "$delay_seconds"
+            delay_seconds=$((delay_seconds * 2))
+            if [ "$delay_seconds" -gt 60 ]; then
+              delay_seconds=60
+            fi
           done
       - name: Verify
         run: ./mvnw -B -ntp verify
