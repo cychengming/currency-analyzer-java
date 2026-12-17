@@ -3,6 +3,8 @@ package com.currencyanalyzer.alerts;
 import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
 import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertPreference;
 import com.currencyanalyzer.marketdata.MarketDataService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.util.Collections;
@@ -62,6 +64,7 @@ public class AlertMonitoringService {
 
     private final AlertMonitoringRepository repository;
     private final MarketDataService marketDataService;
+    private ApplicationEventPublisher configEventPublisher;
 
     public AlertMonitoringService(
         AlertMonitoringRepository repository,
@@ -69,6 +72,11 @@ public class AlertMonitoringService {
     ) {
         this.repository = repository;
         this.marketDataService = marketDataService;
+    }
+
+    @Autowired(required = false)
+    public void bindConfigEventPublisher(ApplicationEventPublisher configEventPublisher) {
+        this.configEventPublisher = configEventPublisher;
     }
 
     public List<AlertEntry> listAlerts() {
@@ -87,6 +95,7 @@ public class AlertMonitoringService {
 
     public void setMonitoringActive(boolean active) {
         repository.upsertSetting(KEY_MONITORING_ENABLED, Boolean.toString(active));
+        publishConfigChanged("monitoring_active");
     }
 
     public Map<String, Object> getSettings() {
@@ -136,6 +145,7 @@ public class AlertMonitoringService {
         }
 
         updates.forEach(repository::upsertSetting);
+        publishConfigChanged("settings");
     }
 
     public Map<String, Object> getAlertConditions() {
@@ -200,6 +210,14 @@ public class AlertMonitoringService {
         );
 
         repository.upsertAlertPreference(preference);
+        publishConfigChanged("preference");
+    }
+
+    private void publishConfigChanged(String source) {
+        ApplicationEventPublisher publisher = configEventPublisher;
+        if (publisher != null) {
+            publisher.publishEvent(new AlertConfigChangedEvent(source));
+        }
     }
 
     private static AlertPreference defaultPreference(String pair) {

@@ -8,6 +8,7 @@ const PAIR_METADATA = Object.freeze({
     'AUD/USD':     { name: 'Australian Dollar / USD', cat: 'FX',      dec: 4 },
     'USD/CAD':     { name: 'US Dollar / Canadian $',  cat: 'FX',      dec: 4 },
     'NZD/USD':     { name: 'New Zealand Dollar / USD',cat: 'FX',      dec: 4 },
+    'USD/CNY':     { name: 'US Dollar / Chinese Yuan',cat: 'FX',      dec: 4 },
     'GOLD/USD':    { name: 'Gold Spot',               cat: 'Metals',  dec: 2 },
     'SILVER/USD':  { name: 'Silver Spot',             cat: 'Metals',  dec: 2 },
     'COPPER/USD':  { name: 'Copper Futures',          cat: 'Metals',  dec: 3 },

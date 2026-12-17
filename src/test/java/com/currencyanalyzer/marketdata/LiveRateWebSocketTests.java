@@ -16,6 +16,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -301,6 +306,105 @@ class LiveRateWebSocketTests {
         handler.handleTransportError(handlerSession, new IOException("reset"));
         second.publishFresh(4, Map.of("EUR/USD", new LiveRate(9, 9, 9)));
         assertThat(handlerMessages).hasSize(2);
+    }
+
+    @Test
+    void alertFrameGoesOnlyToThatUsersOpenSockets() throws Exception {
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(4);
+        List<String> aliceTab = new ArrayList<>();
+        List<String> aliceOtherTab = new ArrayList<>();
+        List<String> bobTab = new ArrayList<>();
+        WebSocketSession alice = openSession("alice-1", aliceTab);
+        WebSocketSession aliceAgain = openSession("alice-2", aliceOtherTab);
+        WebSocketSession bob = openSession("bob-1", bobTab);
+        when(bob.getPrincipal()).thenReturn(() -> "bob");
+        assertThat(broadcaster.register(alice)).isTrue();
+        assertThat(broadcaster.register(aliceAgain)).isTrue();
+        assertThat(broadcaster.register(bob)).isTrue();
+
+        broadcaster.pushToUsername("alice", new UserAlertNotice(
+            7, "EUR/USD", "cross_above", 0.4, 1.08, 1.10, "2026-12-11T00:00:00Z"
+        ));
+        broadcaster.pushToUsername("anonymousUser", new UserAlertNotice(
+            8, "EUR/USD", "cross_above", 0.4, 1.08, 1.10, "2026-12-11T00:00:00Z"
+        ));
+        broadcaster.pushToUsername("alice", new UserAlertNotice(
+            9, "../secret", "cross_above", 0.4, 1.08, 1.10, "2026-12-11T00:00:00Z"
+        ));
+
+        assertThat(bobTab).isEmpty();
+        assertThat(aliceTab).hasSize(1);
+        assertThat(aliceOtherTab).hasSize(1);
+        JsonNode alert = objectMapper.readTree(aliceTab.getFirst());
+        assertThat(alert.get("type").asText()).isEqualTo("alert");
+        assertThat(alert.get("alert").get("id").asLong()).isEqualTo(7);
+        assertThat(alert.get("alert").get("pair").asText()).isEqualTo("EUR/USD");
+        assertThat(alert.toString()).doesNotContain("password").doesNotContain("@").doesNotContain("secret");
+    }
+
+    @Test
+    void alertPushIgnoresBlankTargetsAndDropsASocketThatCannotSend() throws Exception {
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(4);
+        List<String> messages = new ArrayList<>();
+        WebSocketSession session = openSession("alice-closed", messages);
+        doThrow(new IOException("reset")).when(session).sendMessage(any());
+        WebSocketSession nameless = openSession("nameless", new ArrayList<>());
+        when(nameless.getPrincipal()).thenReturn(null);
+        assertThat(broadcaster.register(session)).isTrue();
+        assertThat(broadcaster.register(nameless)).isTrue();
+
+        broadcaster.pushToUsername(" ", new UserAlertNotice(1, "EUR/USD", "cross_above", 0.1, 1, 1.1, null));
+        broadcaster.pushToUsername("alice", null);
+        broadcaster.pushToUsername("alice", new UserAlertNotice(1, "nope", "cross_above", Double.NaN, 1, 1, null));
+        broadcaster.pushToUsername("alice", new UserAlertNotice(1, "EUR/USD", null, 0.1, 1, 1.1, null));
+
+        assertThat(messages).isEmpty();
+        broadcaster.publishFresh(1, Map.of("EUR/USD", EUR));
+        assertThat(messages).isEmpty();
+    }
+
+    @Test
+    void publishFreshDoesNotBlockCallerOnSlowClientAndCoalescesPendingTicks() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(4, executor, 5_000, 65_536);
+        try {
+            CountDownLatch firstSendEntered = new CountDownLatch(1);
+            CountDownLatch releaseFirstSend = new CountDownLatch(1);
+            List<String> slowMessages = new CopyOnWriteArrayList<>();
+            WebSocketSession slowSession = mock(WebSocketSession.class);
+            when(slowSession.getId()).thenReturn("slow-1");
+            when(slowSession.isOpen()).thenReturn(true);
+            when(slowSession.getPrincipal()).thenReturn(() -> "alice");
+            doAnswer(invocation -> {
+                TextMessage message = invocation.getArgument(0);
+                slowMessages.add(message.getPayload());
+                if (slowMessages.size() == 1) {
+                    firstSendEntered.countDown();
+                    releaseFirstSend.await(2, TimeUnit.SECONDS);
+                }
+                return null;
+            }).when(slowSession).sendMessage(any());
+
+            assertThat(broadcaster.register(slowSession)).isTrue();
+
+            broadcaster.publishFresh(1, Map.of("EUR/USD", new LiveRate(1.10, 0, 0)));
+            assertThat(firstSendEntered.await(2, TimeUnit.SECONDS)).isTrue();
+
+            // Must return immediately while the first send is still blocked, and coalesce ticks 2 and 3.
+            broadcaster.publishFresh(2, Map.of("EUR/USD", new LiveRate(1.11, 0, 0)));
+            broadcaster.publishFresh(3, Map.of("EUR/USD", new LiveRate(1.12, 0, 0)));
+            assertThat(slowMessages).hasSize(1);
+
+            releaseFirstSend.countDown();
+            for (int i = 0; i < 40 && slowMessages.size() < 2; i++) {
+                Thread.sleep(15);
+            }
+            assertThat(slowMessages).hasSize(2);
+            JsonNode latest = objectMapper.readTree(slowMessages.get(1));
+            assertThat(latest.get("rates").get("EUR/USD").get("rate").asDouble()).isEqualTo(1.12);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     private WebSocketSession openSession(String id, List<String> messages) throws Exception {

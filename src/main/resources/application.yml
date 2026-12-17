@@ -132,7 +132,17 @@ app:
               - execute
   market:
     pairs: ${MARKET_PAIRS:}
-    # Matches the dashboard refresh interval. Concurrent viewers share one upstream fetch.
+    # Empty keeps the eight FX pairs on the Yahoo poll. The token is never sent to the browser.
+    # On Cloud Run the Tiingo socket only receives while an incoming request keeps CPU allocated.
+    tiingo-api-key: ${TIINGO_API_KEY:}
+    tiingo-stale-timeout-ms: ${MARKET_TIINGO_STALE_TIMEOUT_MS:120000}
+    yahoo-poll-enabled: ${MARKET_YAHOO_POLL_ENABLED:true}
+    yahoo-poll-ms: ${MARKET_YAHOO_POLL_MS:60000}
+    yahoo-poll-initial-ms: ${MARKET_YAHOO_POLL_INITIAL_MS:60000}
+    fx-baseline-refresh-ms: ${MARKET_FX_BASELINE_REFRESH_MS:3600000}
+    alert-eval-delay-ms: ${MARKET_ALERT_EVAL_DELAY_MS:1000}
+    alert-eval-cache-ms: ${MARKET_ALERT_EVAL_CACHE_MS:5000}
+    # Concurrent viewers share one upstream fetch. The dashboard does not poll this.
     live-cache-ttl-seconds: ${MARKET_LIVE_CACHE_TTL_SECONDS:60}
     historical-cache-ttl-seconds: ${MARKET_HISTORICAL_CACHE_TTL_SECONDS:300}
     ohlc-backfill-days: ${MARKET_OHLC_BACKFILL_DAYS:3650}

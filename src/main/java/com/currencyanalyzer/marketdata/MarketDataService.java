@@ -9,6 +9,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -39,6 +40,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 public class MarketDataService {
@@ -47,6 +51,7 @@ public class MarketDataService {
     private static final int MAX_HISTORY_DAYS = 3650;
     private static final int HISTORICAL_CACHE_MAX_ENTRIES = 200;
     private static final long DEFAULT_HISTORICAL_CACHE_TTL_SECONDS = 300;
+    private static final long DEFAULT_FX_BASELINE_REFRESH_MS = 3_600_000L;
     private static final String HTTP_USER_AGENT = "Mozilla/5.0 (compatible; CurrencyAnalyzer/1.0)";
     private static final LiveRatePublisher NO_OP_PUBLISHER = (generation, snapshot) -> {
     };
@@ -72,6 +77,13 @@ public class MarketDataService {
     private final Cache<HistoricalKey, List<HistoricalPoint>> historicalCache;
     private final Cache<HistoricalKey, List<OhlcBar>> ohlcCache;
     private final LiveRatePublisher liveRatePublisher;
+    private final LiveQuoteBook quoteBook = new LiveQuoteBook();
+    private final Object publishMonitor = new Object();
+    private final AtomicLong publishedGeneration = new AtomicLong();
+    private final AtomicBoolean fxStreamActive = new AtomicBoolean();
+    private final long fxBaselineRefreshMs;
+    private final AtomicReference<Instant> lastFxBaselineRefresh;
+    private ApplicationEventPublisher eventPublisher;
 
     @Autowired
     public MarketDataService(
@@ -80,6 +92,7 @@ public class MarketDataService {
         @Value("${app.market.pairs:}") String pairs,
         @Value("${app.market.live-cache-ttl-seconds:60}") long liveCacheTtlSeconds,
         @Value("${app.market.historical-cache-ttl-seconds:300}") long historicalCacheTtlSeconds,
+        @Value("${app.market.fx-baseline-refresh-ms:3600000}") long fxBaselineRefreshMs,
         LiveRatePublisher liveRatePublisher
     ) {
         this(
@@ -89,6 +102,26 @@ public class MarketDataService {
             new LiveRateCache(Duration.ofSeconds(liveCacheTtlSeconds), Ticker.systemTicker()),
             buildHistoricalCache(historicalCacheTtlSeconds),
             buildOhlcCache(historicalCacheTtlSeconds),
+            liveRatePublisher,
+            fxBaselineRefreshMs
+        );
+    }
+
+    MarketDataService(
+        RestClient.Builder restClientBuilder,
+        Clock clock,
+        String pairs,
+        long liveCacheTtlSeconds,
+        long historicalCacheTtlSeconds,
+        LiveRatePublisher liveRatePublisher
+    ) {
+        this(
+            restClientBuilder,
+            clock,
+            pairs,
+            liveCacheTtlSeconds,
+            historicalCacheTtlSeconds,
+            DEFAULT_FX_BASELINE_REFRESH_MS,
             liveRatePublisher
         );
     }
@@ -166,6 +199,28 @@ public class MarketDataService {
         Cache<HistoricalKey, List<OhlcBar>> ohlcCache,
         LiveRatePublisher liveRatePublisher
     ) {
+        this(
+            restClient,
+            clock,
+            configuredPairs,
+            liveRateCache,
+            historicalCache,
+            ohlcCache,
+            liveRatePublisher,
+            DEFAULT_FX_BASELINE_REFRESH_MS
+        );
+    }
+
+    MarketDataService(
+        RestClient restClient,
+        Clock clock,
+        List<String> configuredPairs,
+        LiveRateCache liveRateCache,
+        Cache<HistoricalKey, List<HistoricalPoint>> historicalCache,
+        Cache<HistoricalKey, List<OhlcBar>> ohlcCache,
+        LiveRatePublisher liveRatePublisher,
+        long fxBaselineRefreshMs
+    ) {
         this.restClient = restClient;
         this.objectMapper = new ObjectMapper();
         this.clock = clock;
@@ -176,6 +231,74 @@ public class MarketDataService {
         this.historicalCache = historicalCache;
         this.ohlcCache = ohlcCache;
         this.liveRatePublisher = liveRatePublisher == null ? NO_OP_PUBLISHER : liveRatePublisher;
+        this.fxBaselineRefreshMs = Math.max(0L, fxBaselineRefreshMs);
+        this.lastFxBaselineRefresh = new AtomicReference<>(clock.instant());
+    }
+
+    @Autowired
+    public void bindEventPublisher(ApplicationEventPublisher eventPublisher) {
+        this.eventPublisher = eventPublisher;
+    }
+
+    public void setFxStreamActive(boolean active) {
+        fxStreamActive.set(active);
+    }
+
+    public boolean isFxStreamActive() {
+        return fxStreamActive.get();
+    }
+
+    /**
+     * Applies one streamed mid. The rate column becomes that mid. change and changePercent
+     * stay the day move against the stored previous close, or zero until a close exists.
+     * An unchanged rounded quote is not published.
+     */
+    public void ingestStreamedMid(String pair, double mid) {
+        if (pair == null || pair.isBlank() || !Double.isFinite(mid) || mid <= 0) {
+            return;
+        }
+        String normalized = normalizePair(pair);
+        if (!configuredPairs.contains(normalized)) {
+            return;
+        }
+        Published published;
+        synchronized (publishMonitor) {
+            published = captureLocked(quoteBook.applyMid(normalized, mid));
+        }
+        if (published != null) {
+            deliver(published.generation(), published.snapshot(), published.changedPairs());
+        }
+    }
+
+    /**
+     * Yahoo refresh for pairs Tiingo does not stream, plus FX when the stream is down.
+     * A poll that finishes after the stream reconnects does not overwrite streamed mids.
+     */
+    public void refreshPolledQuotes(boolean includeFx) {
+        Map<String, LiveRate> loaded = new LinkedHashMap<>(fetchCommodityRates());
+        boolean streamActive = fxStreamActive.get();
+        boolean fallbackFx = includeFx && !streamActive;
+        boolean refreshBaseline = streamActive && isFxBaselineDue();
+        if (fallbackFx || refreshBaseline) {
+            loaded.putAll(fetchFxRates());
+            lastFxBaselineRefresh.set(clock.instant());
+        }
+        Published published;
+        synchronized (publishMonitor) {
+            boolean overwriteFx = includeFx && !fxStreamActive.get();
+            published = captureLocked(quoteBook.applyPolled(loaded, overwriteFx));
+        }
+        if (published != null) {
+            deliver(published.generation(), published.snapshot(), published.changedPairs());
+        }
+    }
+
+    private boolean isFxBaselineDue() {
+        if (fxBaselineRefreshMs <= 0L) {
+            return false;
+        }
+        Instant last = lastFxBaselineRefresh.get();
+        return last == null || !clock.instant().isBefore(last.plusMillis(fxBaselineRefreshMs));
     }
 
     private static Cache<HistoricalKey, List<HistoricalPoint>> buildHistoricalCache(long ttlSeconds) {
@@ -197,14 +320,68 @@ public class MarketDataService {
     }
 
     public Map<String, LiveRate> fetchLiveRates() {
-        return liveRateCache.get(this::loadLiveRates, this::publishFreshSnapshot);
+        Map<String, LiveRate> cached = liveRateCache.get(this::loadLiveRates, this::publishFreshSnapshot);
+        return overlayBook(cached);
     }
 
-    private void publishFreshSnapshot(long generation, Map<String, LiveRate> snapshot) {
+    private Map<String, LiveRate> overlayBook(Map<String, LiveRate> cached) {
+        Map<String, LiveRate> book = quoteBook.snapshot();
+        if (book.isEmpty()) {
+            return cached == null ? Map.of() : cached;
+        }
+        Map<String, LiveRate> merged = new LinkedHashMap<>();
+        if (cached != null) {
+            merged.putAll(cached);
+        }
+        merged.putAll(book);
+        Map<String, LiveRate> ordered = new LinkedHashMap<>();
+        for (String pair : configuredPairs) {
+            LiveRate rate = merged.get(pair);
+            if (rate != null) {
+                ordered.put(pair, rate);
+            }
+        }
+        return ordered.isEmpty() ? Map.copyOf(merged) : Map.copyOf(ordered);
+    }
+
+    private void publishFreshSnapshot(long cacheGeneration, Map<String, LiveRate> snapshot) {
+        boolean overwriteFx = !fxStreamActive.get();
+        Published published;
+        synchronized (publishMonitor) {
+            Set<String> changed = quoteBook.applyPolled(snapshot, overwriteFx);
+            if (changed.isEmpty()) {
+                return;
+            }
+            long generation = publishedGeneration.updateAndGet(current -> Math.max(current + 1, cacheGeneration));
+            published = new Published(generation, quoteBook.snapshot(), changed);
+        }
+        deliver(published.generation(), published.snapshot(), published.changedPairs());
+    }
+
+    private Published captureLocked(Set<String> changed) {
+        if (changed == null || changed.isEmpty()) {
+            return null;
+        }
+        return new Published(publishedGeneration.incrementAndGet(), quoteBook.snapshot(), changed);
+    }
+
+    private record Published(long generation, Map<String, LiveRate> snapshot, Set<String> changedPairs) {
+    }
+
+    private void deliver(long generation, Map<String, LiveRate> snapshot, Set<String> changedPairs) {
         try {
             liveRatePublisher.publishFresh(generation, snapshot);
         } catch (RuntimeException exception) {
-            log.warn("Live rates were cached but the socket push failed: {}", exception.toString());
+            log.warn("Live rates were stored but the socket push failed: {}", exception.toString());
+        }
+        ApplicationEventPublisher publisher = eventPublisher;
+        if (publisher == null || snapshot == null || snapshot.isEmpty() || changedPairs == null || changedPairs.isEmpty()) {
+            return;
+        }
+        try {
+            publisher.publishEvent(new LiveQuotesUpdated(generation, snapshot, changedPairs));
+        } catch (RuntimeException exception) {
+            log.warn("Quote update was pushed but alert scheduling failed: {}", exception.toString());
         }
     }
 
@@ -212,6 +389,7 @@ public class MarketDataService {
         Map<String, LiveRate> rates = new LinkedHashMap<>();
         rates.putAll(fetchCommodityRates());
         rates.putAll(fetchFxRates());
+        lastFxBaselineRefresh.set(clock.instant());
 
         Map<String, LiveRate> ordered = new LinkedHashMap<>();
         for (String pair : configuredPairs) {
@@ -741,7 +919,7 @@ public class MarketDataService {
     private static List<String> parseConfiguredPairs(String pairs) {
         String defaultPairs = String.join(",",
             "EUR/USD", "GBP/USD", "USD/JPY", "USD/CHF", "AUD/USD", "USD/CAD", "NZD/USD", "USD/CNY",
-            "GOLD/USD", "SILVER/USD", "COPPER/USD", "WHEAT/USD", "SOYBEAN/USD", "CORN/USD",
+            "GOLD/USD", "SILVER/USD", "COPPER/USD",
             "WTI/USD", "BRENT/USD", "NDX/USD", "SPX/USD"
         );
         String value = pairs == null || pairs.isBlank() ? defaultPairs : pairs;
