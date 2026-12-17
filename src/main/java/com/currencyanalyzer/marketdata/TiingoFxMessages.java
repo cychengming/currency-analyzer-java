@@ -43,7 +43,7 @@ final class TiingoFxMessages {
     }
 
     static String toTicker(String pair) {
-        if (pair == null || !isFxPair(pair)) {
+        if (!isFxPair(pair)) {
             return null;
         }
         return pair.replace("/", "").toLowerCase(Locale.ROOT);
@@ -67,33 +67,58 @@ final class TiingoFxMessages {
     }
 
     static Optional<Quote> parseQuote(String text) {
+        return Optional.ofNullable(parseFrame(text).quote());
+    }
+
+    static ParsedFrame parseFrame(String text) {
         if (text == null || text.isBlank() || text.length() > MAX_TEXT_CHARS) {
-            return Optional.empty();
+            return new ParsedFrame(FrameKind.IGNORED, null, 0);
         }
         try {
             JsonNode root = MAPPER.readTree(text);
-            if (!"A".equals(textOf(root.get("messageType")))) {
-                return Optional.empty();
+            String messageType = textOf(root.get("messageType"));
+            if ("H".equals(messageType)) {
+                return new ParsedFrame(FrameKind.HEARTBEAT, null, 0);
+            }
+            if ("I".equals(messageType)) {
+                return new ParsedFrame(FrameKind.INFO, null, 0);
+            }
+            if ("E".equals(messageType)) {
+                JsonNode response = root.get("response");
+                int code = response != null && response.has("code") && response.get("code").isInt()
+                    ? response.get("code").asInt()
+                    : 0;
+                String msg = response != null ? textOf(response.get("message")).toLowerCase(Locale.ROOT) : "";
+                boolean authError = code == 401
+                    || code == 403
+                    || msg.contains("invalid token")
+                    || msg.contains("authorization")
+                    || msg.contains("unauthorized")
+                    || msg.contains("api key");
+                return new ParsedFrame(authError ? FrameKind.AUTH_ERROR : FrameKind.ERROR, null, code);
+            }
+            if (!"A".equals(messageType)) {
+                return new ParsedFrame(FrameKind.IGNORED, null, 0);
             }
             JsonNode data = root.get("data");
             if (data == null || !data.isArray() || data.size() <= MID_INDEX) {
-                return Optional.empty();
+                return new ParsedFrame(FrameKind.IGNORED, null, 0);
             }
             if (!"Q".equals(textOf(data.get(0)))) {
-                return Optional.empty();
+                return new ParsedFrame(FrameKind.IGNORED, null, 0);
             }
             String pair = pairFromTicker(textOf(data.get(1)));
             JsonNode midNode = data.get(MID_INDEX);
             if (pair == null || midNode == null || !midNode.isNumber()) {
-                return Optional.empty();
+                return new ParsedFrame(FrameKind.IGNORED, null, 0);
             }
             double mid = midNode.asDouble();
             if (!Double.isFinite(mid) || mid <= 0) {
-                return Optional.empty();
+                return new ParsedFrame(FrameKind.IGNORED, null, 0);
             }
-            return Optional.of(new Quote(pair, mid));
+            return new ParsedFrame(FrameKind.QUOTE, new Quote(pair, mid), 0);
         } catch (JsonProcessingException | RuntimeException exception) {
-            return Optional.empty();
+            return new ParsedFrame(FrameKind.IGNORED, null, 0);
         }
     }
 
@@ -127,6 +152,18 @@ final class TiingoFxMessages {
             return "";
         }
         return node.asText("");
+    }
+
+    enum FrameKind {
+        QUOTE,
+        HEARTBEAT,
+        INFO,
+        AUTH_ERROR,
+        ERROR,
+        IGNORED
+    }
+
+    record ParsedFrame(FrameKind kind, Quote quote, int errorCode) {
     }
 
     record Quote(String pair, double mid) {

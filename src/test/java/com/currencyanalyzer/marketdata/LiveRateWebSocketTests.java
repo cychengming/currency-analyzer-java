@@ -16,6 +16,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -356,6 +361,50 @@ class LiveRateWebSocketTests {
         assertThat(messages).isEmpty();
         broadcaster.publishFresh(1, Map.of("EUR/USD", EUR));
         assertThat(messages).isEmpty();
+    }
+
+    @Test
+    void publishFreshDoesNotBlockCallerOnSlowClientAndCoalescesPendingTicks() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(4, executor, 5_000, 65_536);
+        try {
+            CountDownLatch firstSendEntered = new CountDownLatch(1);
+            CountDownLatch releaseFirstSend = new CountDownLatch(1);
+            List<String> slowMessages = new CopyOnWriteArrayList<>();
+            WebSocketSession slowSession = mock(WebSocketSession.class);
+            when(slowSession.getId()).thenReturn("slow-1");
+            when(slowSession.isOpen()).thenReturn(true);
+            when(slowSession.getPrincipal()).thenReturn(() -> "alice");
+            doAnswer(invocation -> {
+                TextMessage message = invocation.getArgument(0);
+                slowMessages.add(message.getPayload());
+                if (slowMessages.size() == 1) {
+                    firstSendEntered.countDown();
+                    releaseFirstSend.await(2, TimeUnit.SECONDS);
+                }
+                return null;
+            }).when(slowSession).sendMessage(any());
+
+            assertThat(broadcaster.register(slowSession)).isTrue();
+
+            broadcaster.publishFresh(1, Map.of("EUR/USD", new LiveRate(1.10, 0, 0)));
+            assertThat(firstSendEntered.await(2, TimeUnit.SECONDS)).isTrue();
+
+            // Must return immediately while the first send is still blocked, and coalesce ticks 2 and 3.
+            broadcaster.publishFresh(2, Map.of("EUR/USD", new LiveRate(1.11, 0, 0)));
+            broadcaster.publishFresh(3, Map.of("EUR/USD", new LiveRate(1.12, 0, 0)));
+            assertThat(slowMessages).hasSize(1);
+
+            releaseFirstSend.countDown();
+            for (int i = 0; i < 40 && slowMessages.size() < 2; i++) {
+                Thread.sleep(15);
+            }
+            assertThat(slowMessages).hasSize(2);
+            JsonNode latest = objectMapper.readTree(slowMessages.get(1));
+            assertThat(latest.get("rates").get("EUR/USD").get("rate").asDouble()).isEqualTo(1.12);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     private WebSocketSession openSession(String id, List<String> messages) throws Exception {

@@ -36,17 +36,47 @@ class LiveQuoteAlertListenerTests {
             return mock(ScheduledFuture.class);
         });
         LiveQuoteAlertListener listener = new LiveQuoteAlertListener(evaluationService, 1000, scheduler);
-        LiveQuotesUpdated first = new LiveQuotesUpdated(Map.of("EUR/USD", new LiveRate(1.1, 0, 0)), Set.of("EUR/USD"));
-        LiveQuotesUpdated latest = new LiveQuotesUpdated(Map.of("EUR/USD", new LiveRate(1.2, 0, 0)), Set.of("EUR/USD"));
+        LiveQuotesUpdated first = new LiveQuotesUpdated(1L, Map.of("EUR/USD", new LiveRate(1.1, 0, 0)), Set.of("EUR/USD"));
+        LiveQuotesUpdated latest = new LiveQuotesUpdated(2L, Map.of("EUR/USD", new LiveRate(1.2, 0, 0)), Set.of("EUR/USD"));
 
         listener.onQuotes(first);
         listener.onQuotes(latest);
-        listener.onQuotes(new LiveQuotesUpdated(Map.of(), Set.of()));
+        listener.onQuotes(new LiveQuotesUpdated(3L, Map.of(), Set.of()));
         task.get().run();
         listener.destroy();
 
         verify(evaluationService).evaluateChanged(latest.rates(), latest.changedPairs());
         verify(scheduler).shutdownNow();
+    }
+
+    @Test
+    void coalescesDistinctChangedPairsAndKeepsHighestGenerationSnapshot() {
+        AtomicReference<Runnable> task = new AtomicReference<>();
+        when(scheduler.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class))).thenAnswer(invocation -> {
+            task.set(invocation.getArgument(0));
+            return mock(ScheduledFuture.class);
+        });
+        LiveQuoteAlertListener listener = new LiveQuoteAlertListener(evaluationService, 1000, scheduler);
+        Map<String, LiveRate> olderRates = Map.of(
+            "EUR/USD", new LiveRate(1.10, 0, 0),
+            "GBP/USD", new LiveRate(1.25, 0, 0),
+            "USD/JPY", new LiveRate(150.0, 0, 0)
+        );
+        Map<String, LiveRate> newestRates = Map.of(
+            "EUR/USD", new LiveRate(1.11, 0, 0),
+            "GBP/USD", new LiveRate(1.27, 0, 0),
+            "USD/JPY", new LiveRate(151.0, 0, 0)
+        );
+
+        listener.onQuotes(new LiveQuotesUpdated(1L, olderRates, Set.of("EUR/USD")));
+        listener.onQuotes(new LiveQuotesUpdated(3L, newestRates, Set.of("GBP/USD")));
+        // Out-of-order delayed event with lower generation must not overwrite newestRates,
+        // while still retaining USD/JPY in changedPairs.
+        listener.onQuotes(new LiveQuotesUpdated(2L, olderRates, Set.of("USD/JPY")));
+
+        task.get().run();
+
+        verify(evaluationService).evaluateChanged(newestRates, Set.of("EUR/USD", "GBP/USD", "USD/JPY"));
     }
 
     @Test
@@ -56,6 +86,7 @@ class LiveQuoteAlertListenerTests {
             .thenReturn(mock(ScheduledFuture.class));
         LiveQuoteAlertListener listener = new LiveQuoteAlertListener(evaluationService, -5, scheduler);
         LiveQuotesUpdated event = new LiveQuotesUpdated(
+            1L,
             Map.of("EUR/USD", new LiveRate(1.1, 0, 0)),
             Set.of("EUR/USD")
         );

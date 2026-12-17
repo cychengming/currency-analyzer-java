@@ -45,6 +45,28 @@ class TiingoFxMessagesTests {
     }
 
     @Test
+    void classifiesHeartbeatsInfoQuotesAndErrorFrames() {
+        assertThat(TiingoFxMessages.parseFrame("{\"messageType\":\"H\"}").kind())
+            .isEqualTo(TiingoFxMessages.FrameKind.HEARTBEAT);
+        assertThat(TiingoFxMessages.parseFrame("{\"messageType\":\"I\",\"data\":{\"subscriptionId\":1}}").kind())
+            .isEqualTo(TiingoFxMessages.FrameKind.INFO);
+        assertThat(TiingoFxMessages.parseFrame(
+            "{\"messageType\":\"E\",\"response\":{\"code\":401,\"message\":\"Invalid token secret-token\"}}"
+        )).isEqualTo(new TiingoFxMessages.ParsedFrame(TiingoFxMessages.FrameKind.AUTH_ERROR, null, 401));
+        assertThat(TiingoFxMessages.parseFrame(
+            "{\"messageType\":\"E\",\"response\":{\"code\":403,\"message\":\"Forbidden\"}}"
+        )).isEqualTo(new TiingoFxMessages.ParsedFrame(TiingoFxMessages.FrameKind.AUTH_ERROR, null, 403));
+        assertThat(TiingoFxMessages.parseFrame(
+            "{\"messageType\":\"E\",\"response\":{\"message\":\"Unauthorized api key\"}}"
+        )).isEqualTo(new TiingoFxMessages.ParsedFrame(TiingoFxMessages.FrameKind.AUTH_ERROR, null, 0));
+        assertThat(TiingoFxMessages.parseFrame(
+            "{\"messageType\":\"E\",\"response\":{\"code\":500,\"message\":\"Upstream busy\"}}"
+        )).isEqualTo(new TiingoFxMessages.ParsedFrame(TiingoFxMessages.FrameKind.ERROR, null, 500));
+        assertThat(TiingoFxMessages.parseFrame("{\"messageType\":\"X\"}").kind())
+            .isEqualTo(TiingoFxMessages.FrameKind.IGNORED);
+    }
+
+    @Test
     void subscribeBodyUsesThresholdLevelFourAndCarriesTheTokenOnlyInTheBody() throws Exception {
         String json = TiingoFxMessages.subscribeJson("secret-token", List.of("eurusd", "usdcny"));
         JsonNode root = objectMapper.readTree(json);

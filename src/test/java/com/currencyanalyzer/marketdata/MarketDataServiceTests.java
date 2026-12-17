@@ -12,9 +12,12 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -626,6 +629,68 @@ class MarketDataServiceTests {
         assertThat(published.get(1).get("EUR/USD").rate()).isEqualTo(1.2);
         assertThat(published.get(1).get("GOLD/USD").rate()).isEqualTo(2000.0);
         verify(events, org.mockito.Mockito.atLeastOnce()).publishEvent(any(LiveQuotesUpdated.class));
+        server.verify();
+    }
+
+    @Test
+    void periodicallyRefreshesFxPreviousCloseWithoutOverwritingStreamedMid() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://query1.finance.yahoo.com/v8/finance/chart/EURUSD%3DX?range=5d&interval=1d"))
+            .andRespond(withSuccess("""
+                {
+                  "chart": {
+                    "result": [{
+                      "meta": {
+                        "regularMarketPrice": 1.0950,
+                        "previousClose": 1.0900
+                      }
+                    }]
+                  }
+                }
+                """, MediaType.APPLICATION_JSON));
+
+        AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-12-11T12:00:00Z"));
+        Clock mutableClock = new Clock() {
+            @Override
+            public ZoneOffset getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(java.time.ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now.get();
+            }
+        };
+
+        List<Map<String, LiveRate>> published = new ArrayList<>();
+        MarketDataService service = new MarketDataService(
+            builder.build(),
+            mutableClock,
+            List.of("EUR/USD"),
+            new LiveRateCache(Duration.ofSeconds(60), Ticker.systemTicker()),
+            (generation, snapshot) -> published.add(Map.copyOf(snapshot))
+        );
+
+        service.setFxStreamActive(true);
+        service.ingestStreamedMid("EUR/USD", 1.1000);
+        // Before 1 hour elapses, refreshPolledQuotes(false) does not call Yahoo for FX.
+        service.refreshPolledQuotes(false);
+        assertThat(published).hasSize(1);
+        assertThat(published.getFirst().get("EUR/USD")).isEqualTo(new LiveRate(1.1, 0, 0));
+
+        // After 1 hour elapses, refreshPolledQuotes(false) refreshes Yahoo previousClose
+        // without overwriting the streamed mid of 1.1000.
+        now.set(now.get().plus(Duration.ofHours(1)));
+        service.refreshPolledQuotes(false);
+
+        assertThat(published).hasSize(2);
+        assertThat(published.get(1).get("EUR/USD")).isEqualTo(new LiveRate(1.1, 0.01, 0.92));
         server.verify();
     }
 

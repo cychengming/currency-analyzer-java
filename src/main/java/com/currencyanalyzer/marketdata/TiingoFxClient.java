@@ -12,11 +12,13 @@ import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.nio.ByteBuffer;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -24,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Outbound Tiingo FX websocket. It runs only while this process is alive.
@@ -36,6 +39,7 @@ public class TiingoFxClient implements SmartLifecycle {
 
     private static final Logger log = LoggerFactory.getLogger(TiingoFxClient.class);
     private static final int TEXT_LIMIT = 65_536;
+    private static final long DEFAULT_STALE_TIMEOUT_MS = 120_000L;
 
     private final MarketDataService marketDataService;
     private final String apiKey;
@@ -43,8 +47,9 @@ public class TiingoFxClient implements SmartLifecycle {
     private final SessionConnector connector;
     private final long configuredRetryDelayMs;
     private final long sessionPollMs;
+    private final long staleTimeoutMs;
+    private final Clock clock;
     private final AtomicBoolean running = new AtomicBoolean();
-    private final AtomicBoolean streaming = new AtomicBoolean();
     private final AtomicInteger failures = new AtomicInteger();
     private volatile ExecutorService loop;
     private volatile WebSocket socket;
@@ -52,13 +57,27 @@ public class TiingoFxClient implements SmartLifecycle {
     @Autowired
     public TiingoFxClient(
         MarketDataService marketDataService,
-        @Value("${app.market.tiingo-api-key:}") String apiKey
+        @Value("${app.market.tiingo-api-key:}") String apiKey,
+        @Value("${app.market.tiingo-stale-timeout-ms:120000}") long staleTimeoutMs
     ) {
-        this(marketDataService, apiKey, URI.create(TiingoFxMessages.ENDPOINT), TiingoFxClient::openSocket, -1L, 1_000L);
+        this(
+            marketDataService,
+            apiKey,
+            URI.create(TiingoFxMessages.ENDPOINT),
+            null,
+            -1L,
+            1_000L,
+            staleTimeoutMs,
+            Clock.systemUTC()
+        );
+    }
+
+    TiingoFxClient(MarketDataService marketDataService, String apiKey) {
+        this(marketDataService, apiKey, DEFAULT_STALE_TIMEOUT_MS);
     }
 
     TiingoFxClient(MarketDataService marketDataService, String apiKey, URI endpoint) {
-        this(marketDataService, apiKey, endpoint, TiingoFxClient::openSocket, -1L, 1_000L);
+        this(marketDataService, apiKey, endpoint, null, -1L, 1_000L, DEFAULT_STALE_TIMEOUT_MS, Clock.systemUTC());
     }
 
     TiingoFxClient(
@@ -69,12 +88,36 @@ public class TiingoFxClient implements SmartLifecycle {
         long configuredRetryDelayMs,
         long sessionPollMs
     ) {
+        this(
+            marketDataService,
+            apiKey,
+            endpoint,
+            connector,
+            configuredRetryDelayMs,
+            sessionPollMs,
+            DEFAULT_STALE_TIMEOUT_MS,
+            Clock.systemUTC()
+        );
+    }
+
+    TiingoFxClient(
+        MarketDataService marketDataService,
+        String apiKey,
+        URI endpoint,
+        SessionConnector connector,
+        long configuredRetryDelayMs,
+        long sessionPollMs,
+        long staleTimeoutMs,
+        Clock clock
+    ) {
         this.marketDataService = marketDataService;
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.endpoint = endpoint;
         this.connector = connector;
         this.configuredRetryDelayMs = configuredRetryDelayMs;
         this.sessionPollMs = Math.max(1L, sessionPollMs);
+        this.staleTimeoutMs = Math.max(0L, staleTimeoutMs);
+        this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
     static long retryDelayMs(int previousFailures) {
@@ -83,7 +126,11 @@ public class TiingoFxClient implements SmartLifecycle {
     }
 
     boolean isStreaming() {
-        return streaming.get();
+        return marketDataService.isFxStreamActive();
+    }
+
+    private void setStreaming(boolean active) {
+        marketDataService.setFxStreamActive(active);
     }
 
     @Override
@@ -112,8 +159,7 @@ public class TiingoFxClient implements SmartLifecycle {
     @Override
     public void stop() {
         running.set(false);
-        streaming.set(false);
-        marketDataService.setFxStreamActive(false);
+        setStreaming(false);
         WebSocket current = socket;
         if (current != null) {
             current.abort();
@@ -130,54 +176,84 @@ public class TiingoFxClient implements SmartLifecycle {
     }
 
     private void runLoop(List<String> tickers) {
-        while (running.get()) {
-            try {
-                openSession(tickers);
-            } catch (CompletionException | InterruptedException exception) {
-                if (exception instanceof InterruptedException) {
+        try (HttpClient sharedClient = connector == null ? newHttpClient() : null) {
+            SessionConnector activeConnector = connector != null
+                ? connector
+                : (target, listener) -> openSocket(sharedClient, target, listener);
+            while (running.get()) {
+                try {
+                    openSession(tickers, activeConnector);
+                } catch (InterruptedException exception) {
                     Thread.currentThread().interrupt();
                     return;
+                } catch (RuntimeException exception) {
+                    log.warn("Tiingo FX connection failed ({})", exception.getClass().getSimpleName());
                 }
-                log.warn("Tiingo FX connection failed ({})", exception.getClass().getSimpleName());
+                setStreaming(false);
+                if (!running.get() || !sleepBeforeRetry()) {
+                    return;
+                }
             }
-            marketDataService.setFxStreamActive(false);
-            streaming.set(false);
-            if (!running.get() || !sleepBeforeRetry()) {
-                return;
+        } finally {
+            running.set(false);
+            setStreaming(false);
+            ExecutorService executor = loop;
+            if (executor != null) {
+                executor.shutdown();
             }
         }
     }
 
-    private void openSession(List<String> tickers) throws InterruptedException {
+    private void openSession(List<String> tickers, SessionConnector activeConnector) throws InterruptedException {
         CompletableFuture<Void> closed = new CompletableFuture<>();
-        WebSocket webSocket = connector.open(endpoint, new QuoteListener(closed, tickers));
+        AtomicLong lastFrameMillis = new AtomicLong(clock.millis());
+        AtomicLong lastQuoteMillis = new AtomicLong(0L);
+        WebSocket webSocket = activeConnector.open(
+            endpoint,
+            new QuoteListener(closed, tickers, lastFrameMillis, lastQuoteMillis)
+        );
         this.socket = webSocket;
         try {
             while (running.get() && !closed.isDone()) {
                 try {
                     closed.get(sessionPollMs, TimeUnit.MILLISECONDS);
                 } catch (TimeoutException ignored) {
-                    // The session is still open. Keep waiting until it closes or the process stops.
+                    if (staleTimeoutMs > 0) {
+                        long now = clock.millis();
+                        if (now - lastFrameMillis.get() >= staleTimeoutMs) {
+                            log.warn("Tiingo FX session stalled with no frames; reconnecting");
+                            setStreaming(false);
+                            webSocket.abort();
+                            break;
+                        }
+                        if (isStreaming() && lastQuoteMillis.get() > 0 && now - lastQuoteMillis.get() >= staleTimeoutMs) {
+                            log.warn("Tiingo FX quote stream went quiet; falling back to Yahoo until next quote");
+                            setStreaming(false);
+                        }
+                    }
                 }
             }
         } catch (ExecutionException exception) {
             log.warn("Tiingo FX session ended ({})", exception.getClass().getSimpleName());
         } finally {
-            streaming.set(false);
-            marketDataService.setFxStreamActive(false);
+            setStreaming(false);
             if (running.get() && !closed.isDone()) {
                 webSocket.abort();
             }
         }
     }
 
-    static WebSocket openSocket(URI endpoint, WebSocket.Listener listener) {
+    static HttpClient newHttpClient() {
         HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10));
         InetSocketAddress proxy = MarketDataService.resolveProxyAddress();
         if (proxy != null) {
             builder.proxy(ProxySelector.of(proxy));
         }
-        return builder.build()
+        return builder.build();
+    }
+
+    static WebSocket openSocket(HttpClient httpClient, URI endpoint, WebSocket.Listener listener) {
+        return httpClient
             .newWebSocketBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .buildAsync(endpoint, listener)
@@ -203,7 +279,7 @@ public class TiingoFxClient implements SmartLifecycle {
     }
 
     WebSocket.Listener quoteListener(CompletableFuture<Void> closed, List<String> tickers) {
-        return new QuoteListener(closed, tickers);
+        return new QuoteListener(closed, tickers, new AtomicLong(clock.millis()), new AtomicLong(0L));
     }
 
     private List<String> tickers() {
@@ -221,32 +297,61 @@ public class TiingoFxClient implements SmartLifecycle {
 
         private final CompletableFuture<Void> closed;
         private final List<String> tickers;
+        private final AtomicLong lastFrameMillis;
+        private final AtomicLong lastQuoteMillis;
         private final StringBuilder text = new StringBuilder();
         private boolean dropping;
 
-        private QuoteListener(CompletableFuture<Void> closed, List<String> tickers) {
+        private QuoteListener(
+            CompletableFuture<Void> closed,
+            List<String> tickers,
+            AtomicLong lastFrameMillis,
+            AtomicLong lastQuoteMillis
+        ) {
             this.closed = closed;
             this.tickers = tickers;
+            this.lastFrameMillis = lastFrameMillis;
+            this.lastQuoteMillis = lastQuoteMillis;
         }
 
         @Override
         public void onOpen(WebSocket webSocket) {
             WebSocket.Listener.super.onOpen(webSocket);
-            streaming.set(true);
-            marketDataService.setFxStreamActive(true);
+            lastFrameMillis.set(clock.millis());
             try {
                 String body = TiingoFxMessages.subscribeJson(apiKey, tickers);
-                webSocket.sendText(body, true).exceptionally(error -> {
-                    log.warn("Tiingo FX subscribe failed");
-                    return null;
-                });
+                CompletableFuture<WebSocket> future = webSocket.sendText(body, true);
+                if (future != null) {
+                    future.exceptionally(error -> {
+                        log.warn("Tiingo FX subscribe failed");
+                        setStreaming(false);
+                        webSocket.abort();
+                        closed.completeExceptionally(error);
+                        return null;
+                    });
+                }
             } catch (java.io.IOException exception) {
                 log.warn("Tiingo FX subscribe could not be built");
+                setStreaming(false);
+                webSocket.abort();
+                closed.completeExceptionally(exception);
             }
         }
 
         @Override
-        public java.util.concurrent.CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+        public CompletionStage<?> onPing(WebSocket webSocket, ByteBuffer message) {
+            lastFrameMillis.set(clock.millis());
+            return WebSocket.Listener.super.onPing(webSocket, message);
+        }
+
+        @Override
+        public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
+            lastFrameMillis.set(clock.millis());
+            return WebSocket.Listener.super.onPong(webSocket, message);
+        }
+
+        @Override
+        public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
             if (dropping) {
                 if (last) {
                     dropping = false;
@@ -259,10 +364,39 @@ public class TiingoFxClient implements SmartLifecycle {
                 if (last) {
                     String message = text.toString();
                     text.setLength(0);
-                    TiingoFxMessages.parseQuote(message).ifPresent(quote -> {
-                        failures.set(0);
-                        marketDataService.ingestStreamedMid(quote.pair(), quote.mid());
-                    });
+                    TiingoFxMessages.ParsedFrame frame = TiingoFxMessages.parseFrame(message);
+                    switch (frame.kind()) {
+                        case QUOTE -> {
+                            long now = clock.millis();
+                            lastFrameMillis.set(now);
+                            lastQuoteMillis.set(now);
+                            failures.set(0);
+                            setStreaming(true);
+                            marketDataService.ingestStreamedMid(frame.quote().pair(), frame.quote().mid());
+                        }
+                        case HEARTBEAT, INFO -> lastFrameMillis.set(clock.millis());
+                        case AUTH_ERROR -> {
+                            log.warn(
+                                "Tiingo FX authentication failed (code={}); stopping stream and staying on Yahoo",
+                                frame.errorCode()
+                            );
+                            running.set(false);
+                            setStreaming(false);
+                            webSocket.abort();
+                            closed.complete(null);
+                            return null;
+                        }
+                        case ERROR -> {
+                            log.warn("Tiingo FX server error (code={}); reconnecting", frame.errorCode());
+                            setStreaming(false);
+                            webSocket.abort();
+                            closed.complete(null);
+                            return null;
+                        }
+                        case IGNORED -> {
+                            // Ignore malformed or unrelated frames.
+                        }
+                    }
                 }
             }
             webSocket.request(1);
@@ -270,10 +404,9 @@ public class TiingoFxClient implements SmartLifecycle {
         }
 
         @Override
-        public java.util.concurrent.CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+        public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
             log.info("Tiingo FX socket closed ({})", statusCode);
-            streaming.set(false);
-            marketDataService.setFxStreamActive(false);
+            setStreaming(false);
             closed.complete(null);
             return null;
         }
@@ -282,8 +415,7 @@ public class TiingoFxClient implements SmartLifecycle {
         public void onError(WebSocket webSocket, Throwable error) {
             Throwable cause = error == null ? new IllegalStateException("tiingo") : error;
             log.warn("Tiingo FX socket error ({})", cause.getClass().getSimpleName());
-            streaming.set(false);
-            marketDataService.setFxStreamActive(false);
+            setStreaming(false);
             closed.completeExceptionally(cause);
         }
     }

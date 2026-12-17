@@ -16,15 +16,20 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class AlertEvaluationService {
@@ -44,6 +49,10 @@ public class AlertEvaluationService {
     private final AlertEventPublisher eventPublisher;
     private final Clock clock;
     private final long alertCooldownSeconds;
+    private final long evalCacheTtlMs;
+    private final Object cacheLock = new Object();
+    private final Set<String> warnedUnconfiguredPairs = ConcurrentHashMap.newKeySet();
+    private CachedEvaluationState cachedState;
     private UserRepository userRepository;
     private UserAlertPush userAlertPush;
 
@@ -55,7 +64,8 @@ public class AlertEvaluationService {
         MarketDataService marketDataService,
         AlertEventPublisher eventPublisher,
         Clock clock,
-        @Value("${app.pubsub.alert-cooldown-seconds:3600}") long alertCooldownSeconds
+        @Value("${app.pubsub.alert-cooldown-seconds:3600}") long alertCooldownSeconds,
+        @Value("${app.market.alert-eval-cache-ms:5000}") long evalCacheTtlMs
     ) {
         this.repository = repository;
         this.userRuleRepository = userRuleRepository;
@@ -64,6 +74,28 @@ public class AlertEvaluationService {
         this.eventPublisher = eventPublisher;
         this.clock = clock;
         this.alertCooldownSeconds = Math.max(MIN_COOLDOWN_SECONDS, alertCooldownSeconds);
+        this.evalCacheTtlMs = Math.max(0L, evalCacheTtlMs);
+    }
+
+    AlertEvaluationService(
+        AlertMonitoringRepository repository,
+        UserAlertRuleRepository userRuleRepository,
+        AlertMonitoringService monitoringService,
+        MarketDataService marketDataService,
+        AlertEventPublisher eventPublisher,
+        Clock clock,
+        long alertCooldownSeconds
+    ) {
+        this(
+            repository,
+            userRuleRepository,
+            monitoringService,
+            marketDataService,
+            eventPublisher,
+            clock,
+            alertCooldownSeconds,
+            0L
+        );
     }
 
     @Autowired
@@ -80,19 +112,31 @@ public class AlertEvaluationService {
         Clock clock,
         long alertCooldownSeconds
     ) {
-        this(repository, null, monitoringService, marketDataService, eventPublisher, clock, alertCooldownSeconds);
+        this(repository, null, monitoringService, marketDataService, eventPublisher, clock, alertCooldownSeconds, 0L);
+    }
+
+    @EventListener
+    public void onAlertConfigChanged(AlertConfigChangedEvent event) {
+        invalidateCache();
+    }
+
+    void invalidateCache() {
+        synchronized (cacheLock) {
+            cachedState = null;
+        }
     }
 
     public EvaluationSummary evaluateTick() {
-        if (!monitoringService.isMonitoringActive()) {
+        invalidateCache();
+        CachedEvaluationState state = loadFreshState(clock.millis());
+        if (!state.monitoringActive) {
             return new EvaluationSummary(STATUS_SKIPPED, "monitoring_disabled", 0, 0, List.of());
         }
-        Map<String, Object> settings = monitoringService.getSettings();
-        if (!Boolean.TRUE.equals(settings.get("enable_alerts"))) {
+        if (!Boolean.TRUE.equals(state.settings.get("enable_alerts"))) {
             return new EvaluationSummary(STATUS_SKIPPED, "alerts_disabled", 0, 0, List.of());
         }
 
-        return evaluateLoaded(settings, marketDataService.fetchLiveRates(), null);
+        return evaluateLoaded(state, marketDataService.fetchLiveRates(), null);
     }
 
     /**
@@ -103,25 +147,76 @@ public class AlertEvaluationService {
         if (changedPairs == null || changedPairs.isEmpty()) {
             return new EvaluationSummary(STATUS_SKIPPED, "no_changes", 0, 0, List.of());
         }
-        if (!monitoringService.isMonitoringActive()) {
+        CachedEvaluationState state = getEvaluationState();
+        if (!state.monitoringActive) {
             return new EvaluationSummary(STATUS_SKIPPED, "monitoring_disabled", 0, 0, List.of());
+        }
+        if (!Boolean.TRUE.equals(state.settings.get("enable_alerts"))) {
+            return new EvaluationSummary(STATUS_SKIPPED, "alerts_disabled", 0, 0, List.of());
+        }
+        if (userRuleRepository != null
+            && state.totalRuleCount > 0
+            && Collections.disjoint(state.armedPairs, changedPairs)) {
+            return new EvaluationSummary("ok", null, 0, 0, List.of());
+        }
+        return evaluateLoaded(state, liveRates == null ? Map.of() : liveRates, changedPairs);
+    }
+
+    private CachedEvaluationState getEvaluationState() {
+        long nowMillis = clock.millis();
+        if (evalCacheTtlMs <= 0L) {
+            return loadFreshState(nowMillis);
+        }
+        synchronized (cacheLock) {
+            if (cachedState != null && nowMillis - cachedState.loadedAtMillis < evalCacheTtlMs) {
+                return cachedState;
+            }
+        }
+        CachedEvaluationState fresh = loadFreshState(nowMillis);
+        synchronized (cacheLock) {
+            cachedState = fresh;
+            return fresh;
+        }
+    }
+
+    private CachedEvaluationState loadFreshState(long nowMillis) {
+        if (!monitoringService.isMonitoringActive()) {
+            return new CachedEvaluationState(nowMillis, false, Map.of(), 0L, List.of(), Set.of());
         }
         Map<String, Object> settings = monitoringService.getSettings();
         if (!Boolean.TRUE.equals(settings.get("enable_alerts"))) {
-            return new EvaluationSummary(STATUS_SKIPPED, "alerts_disabled", 0, 0, List.of());
+            return new CachedEvaluationState(nowMillis, true, settings, 0L, List.of(), Set.of());
         }
-        return evaluateLoaded(settings, liveRates == null ? Map.of() : liveRates, changedPairs);
+        long totalRuleCount = userRuleRepository != null ? userRuleRepository.countAllRules() : 0L;
+        if (totalRuleCount <= 0L) {
+            return new CachedEvaluationState(nowMillis, true, settings, 0L, List.of(), Set.of());
+        }
+        List<AlertRule> armed = userRuleRepository.findAllArmedRules();
+        Set<String> pairs = new LinkedHashSet<>();
+        for (AlertRule rule : armed) {
+            if (rule.pair() != null) {
+                pairs.add(rule.pair());
+            }
+        }
+        return new CachedEvaluationState(
+            nowMillis,
+            true,
+            settings,
+            totalRuleCount,
+            new ArrayList<>(armed),
+            Set.copyOf(pairs)
+        );
     }
 
     private EvaluationSummary evaluateLoaded(
-        Map<String, Object> settings,
+        CachedEvaluationState state,
         Map<String, LiveRate> liveRates,
         Set<String> onlyPairs
     ) {
-        if (userRuleRepository != null && userRuleRepository.countAllRules() > 0) {
-            return evaluateUserRules(liveRates, onlyPairs);
+        if (userRuleRepository != null && state.totalRuleCount > 0) {
+            return evaluateUserRules(state.snapshotArmedRules(), liveRates, onlyPairs);
         }
-        return evaluateLegacyPreferences(settings, liveRates, onlyPairs);
+        return evaluateLegacyPreferences(state.settings, liveRates, onlyPairs);
     }
 
     private EvaluationSummary evaluateLegacyPreferences(
@@ -159,16 +254,23 @@ public class AlertEvaluationService {
         return new EvaluationSummary("ok", null, evaluated, triggered.size(), List.copyOf(triggered));
     }
 
-    private EvaluationSummary evaluateUserRules(Map<String, LiveRate> liveRates, Set<String> onlyPairs) {
+    private EvaluationSummary evaluateUserRules(
+        List<AlertRule> armedRules,
+        Map<String, LiveRate> liveRates,
+        Set<String> onlyPairs
+    ) {
         Instant now = clock.instant();
         int evaluated = 0;
         List<AlertEntry> triggered = new ArrayList<>();
-        for (AlertRule rule : userRuleRepository.findAllArmedRules()) {
+        for (AlertRule rule : armedRules) {
             if (onlyPairs != null && !onlyPairs.contains(rule.pair())) {
                 continue;
             }
             LiveRate liveRate = liveRates.get(rule.pair());
             if (liveRate == null || liveRate.rate() <= 0) {
+                if (liveRate == null) {
+                    warnIfUnconfiguredPair(rule.pair());
+                }
                 continue;
             }
             evaluated++;
@@ -183,18 +285,30 @@ public class AlertEvaluationService {
         return new EvaluationSummary("ok", null, evaluated, triggered.size(), List.copyOf(triggered));
     }
 
+    private void warnIfUnconfiguredPair(String pair) {
+        if (pair == null || marketDataService == null) {
+            return;
+        }
+        List<String> configured = marketDataService.configuredPairs();
+        if (configured != null && !configured.isEmpty() && !configured.contains(pair)
+            && warnedUnconfiguredPairs.add(pair)) {
+            log.warn("Armed alert rule targets unconfigured pair {} and will not trigger", pair);
+        }
+    }
+
     private Optional<AlertEntry> evaluateSingleUserRule(AlertRule rule, LiveRate liveRate, Instant now) {
         Optional<RuleMatch> matchOpt = matchUserRule(rule, liveRate);
         if (matchOpt.isEmpty()) {
-            userRuleRepository.updateLastEvaluatedRate(rule.id(), liveRate.rate(), now);
+            recordEvaluatedRate(rule, liveRate.rate(), now);
             return Optional.empty();
         }
 
         boolean claimed = claimUserRuleTrigger(rule, liveRate.rate(), now);
         if (!claimed) {
-            userRuleRepository.updateLastEvaluatedRate(rule.id(), liveRate.rate(), now);
+            recordEvaluatedRate(rule, liveRate.rate(), now);
             return Optional.empty();
         }
+        invalidateCache();
 
         RuleMatch match = matchOpt.get();
         UserAlertEntry saved = userRuleRepository.insertUserAlert(
@@ -508,6 +622,76 @@ public class AlertEvaluationService {
 
     private static double round2(double value) {
         return Math.round(value * 100.0) / 100.0;
+    }
+
+    private void recordEvaluatedRate(AlertRule rule, double rate, Instant now) {
+        if (rule.lastEvaluatedRate() != null && Double.compare(rule.lastEvaluatedRate(), rate) == 0) {
+            return;
+        }
+        userRuleRepository.updateLastEvaluatedRate(rule.id(), rate, now);
+        synchronized (cacheLock) {
+            if (cachedState != null) {
+                cachedState.updateRuleRate(rule.id(), rate, now);
+            }
+        }
+    }
+
+    private static final class CachedEvaluationState {
+        private final long loadedAtMillis;
+        private final boolean monitoringActive;
+        private final Map<String, Object> settings;
+        private final long totalRuleCount;
+        private final List<AlertRule> armedRules;
+        private final Set<String> armedPairs;
+
+        private CachedEvaluationState(
+            long loadedAtMillis,
+            boolean monitoringActive,
+            Map<String, Object> settings,
+            long totalRuleCount,
+            List<AlertRule> armedRules,
+            Set<String> armedPairs
+        ) {
+            this.loadedAtMillis = loadedAtMillis;
+            this.monitoringActive = monitoringActive;
+            this.settings = settings;
+            this.totalRuleCount = totalRuleCount;
+            this.armedRules = armedRules;
+            this.armedPairs = armedPairs;
+        }
+
+        private synchronized List<AlertRule> snapshotArmedRules() {
+            return List.copyOf(armedRules);
+        }
+
+        private synchronized void updateRuleRate(UUID ruleId, double rate, Instant now) {
+            for (int index = 0; index < armedRules.size(); index++) {
+                AlertRule existing = armedRules.get(index);
+                if (existing.id().equals(ruleId)) {
+                    armedRules.set(index, new AlertRule(
+                        existing.id(),
+                        existing.userId(),
+                        existing.pair(),
+                        existing.nickname(),
+                        existing.conditionType(),
+                        existing.targetValue(),
+                        existing.windowDays(),
+                        existing.maShortPeriod(),
+                        existing.maLongPeriod(),
+                        existing.signalType(),
+                        existing.frequency(),
+                        existing.cooldownSeconds(),
+                        existing.notifyEmail(),
+                        existing.status(),
+                        rate,
+                        existing.lastTriggeredAt(),
+                        existing.createdAt(),
+                        now
+                    ));
+                    return;
+                }
+            }
+        }
     }
 
     private record RuleMatch(

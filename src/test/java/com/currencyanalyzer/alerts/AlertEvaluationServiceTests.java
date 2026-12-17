@@ -3,6 +3,8 @@ package com.currencyanalyzer.alerts;
 import com.currencyanalyzer.alerts.AlertEvaluationService.EvaluationSummary;
 import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
 import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertPreference;
+import com.currencyanalyzer.alerts.UserAlertRuleRepository.AlertRule;
+import com.currencyanalyzer.alerts.UserAlertRuleRepository.UserAlertEntry;
 import com.currencyanalyzer.auth.UserRepository;
 import com.currencyanalyzer.marketdata.HistoricalPoint;
 import com.currencyanalyzer.marketdata.LiveRate;
@@ -22,6 +24,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -31,6 +34,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -269,5 +273,74 @@ class AlertEvaluationServiceTests {
         assertThat(summary.triggered()).isEqualTo(3);
         assertThat(summary.alerts()).extracting(AlertEntry::pair)
             .containsExactly("SPX/USD", "SILVER/USD", "USD/CAD");
+    }
+
+    @Test
+    void cachesHotPathQueriesSkipsUnchangedRatesAndTracksCrossingsAcrossCachedTicks() {
+        UserAlertRuleRepository userRules = mock(UserAlertRuleRepository.class);
+        AlertEvaluationService cachedService = new AlertEvaluationService(
+            repository,
+            userRules,
+            monitoringService,
+            marketDataService,
+            eventPublisher,
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            3600,
+            5_000L
+        );
+
+        UUID ruleId = UUID.randomUUID();
+        AlertRule eurRule = new AlertRule(
+            ruleId, 1L, "EUR/USD", "EUR Break", UserAlertRuleRepository.COND_CROSS_ABOVE,
+            1.1000, 30, 20, 50, "both", UserAlertRuleRepository.FREQ_ONCE, 3600, true,
+            UserAlertRuleRepository.STATUS_ARMED, 1.1050, null, NOW.minusSeconds(60), NOW.minusSeconds(60)
+        );
+        when(monitoringService.isMonitoringActive()).thenReturn(true);
+        when(monitoringService.getSettings()).thenReturn(Map.of("enable_alerts", true));
+        when(userRules.countAllRules()).thenReturn(1L);
+        when(userRules.findAllArmedRules()).thenReturn(List.of(eurRule));
+        when(userRules.claimOnceTrigger(ruleId, 1.1010, NOW)).thenReturn(true);
+        when(userRules.insertUserAlert(eq(1L), eq(ruleId), eq("EUR Break"), eq("EUR/USD"),
+            anyDouble(), anyDouble(), anyDouble(), eq(NOW), eq("cross_above"), anyDouble(), anyDouble()))
+            .thenReturn(new UserAlertEntry(
+                99L, 1L, ruleId, "EUR Break", "EUR/USD", 0.55, 1.0950, 1.1010,
+                NOW.toString(), false, "cross_above", 1.1010, 1.1000, null
+            ));
+
+        // 1) Non-matching pair skips evaluation without DB writes; loads cache once.
+        EvaluationSummary gbpTick = cachedService.evaluateChanged(
+            Map.of("GBP/USD", new LiveRate(1.27, 0.0, 0.0)),
+            Set.of("GBP/USD")
+        );
+        assertThat(gbpTick.evaluated()).isZero();
+
+        // 2) Matching pair with unchanged rate skips updateLastEvaluatedRate write.
+        cachedService.evaluateChanged(Map.of("EUR/USD", new LiveRate(1.1050, 0.0, 0.0)), Set.of("EUR/USD"));
+        verify(userRules, never()).updateLastEvaluatedRate(eq(ruleId), anyDouble(), any());
+
+        // 3) Price dips below target (1.0950) -> writes new rate and updates cached rule baseline in memory.
+        cachedService.evaluateChanged(Map.of("EUR/USD", new LiveRate(1.0950, 0.0, 0.0)), Set.of("EUR/USD"));
+        verify(userRules, times(1)).updateLastEvaluatedRate(ruleId, 1.0950, NOW);
+
+        // 4) Price crosses above 1.1000 -> must trigger using in-memory updated baseline 1.0950!
+        EvaluationSummary crossed = cachedService.evaluateChanged(
+            Map.of("EUR/USD", new LiveRate(1.1010, 0.0, 0.0)),
+            Set.of("EUR/USD")
+        );
+        assertThat(crossed.triggered()).isEqualTo(1);
+
+        // DB state was loaded only once across all 4 calls, then invalidated when triggered.
+        verify(monitoringService, times(1)).isMonitoringActive();
+        verify(monitoringService, times(1)).getSettings();
+        verify(userRules, times(1)).countAllRules();
+        verify(userRules, times(1)).findAllArmedRules();
+
+        // 5) Next call after trigger (or explicit config change event) reloads DB state.
+        cachedService.evaluateChanged(Map.of("GBP/USD", new LiveRate(1.27, 0.0, 0.0)), Set.of("GBP/USD"));
+        verify(monitoringService, times(2)).isMonitoringActive();
+
+        cachedService.onAlertConfigChanged(new AlertConfigChangedEvent("test"));
+        cachedService.evaluateChanged(Map.of("GBP/USD", new LiveRate(1.27, 0.0, 0.0)), Set.of("GBP/USD"));
+        verify(monitoringService, times(3)).isMonitoringActive();
     }
 }

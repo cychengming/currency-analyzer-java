@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 public class MarketDataService {
@@ -50,6 +51,7 @@ public class MarketDataService {
     private static final int MAX_HISTORY_DAYS = 3650;
     private static final int HISTORICAL_CACHE_MAX_ENTRIES = 200;
     private static final long DEFAULT_HISTORICAL_CACHE_TTL_SECONDS = 300;
+    private static final long DEFAULT_FX_BASELINE_REFRESH_MS = 3_600_000L;
     private static final String HTTP_USER_AGENT = "Mozilla/5.0 (compatible; CurrencyAnalyzer/1.0)";
     private static final LiveRatePublisher NO_OP_PUBLISHER = (generation, snapshot) -> {
     };
@@ -79,6 +81,8 @@ public class MarketDataService {
     private final Object publishMonitor = new Object();
     private final AtomicLong publishedGeneration = new AtomicLong();
     private final AtomicBoolean fxStreamActive = new AtomicBoolean();
+    private final long fxBaselineRefreshMs;
+    private final AtomicReference<Instant> lastFxBaselineRefresh;
     private ApplicationEventPublisher eventPublisher;
 
     @Autowired
@@ -88,6 +92,7 @@ public class MarketDataService {
         @Value("${app.market.pairs:}") String pairs,
         @Value("${app.market.live-cache-ttl-seconds:60}") long liveCacheTtlSeconds,
         @Value("${app.market.historical-cache-ttl-seconds:300}") long historicalCacheTtlSeconds,
+        @Value("${app.market.fx-baseline-refresh-ms:3600000}") long fxBaselineRefreshMs,
         LiveRatePublisher liveRatePublisher
     ) {
         this(
@@ -97,6 +102,26 @@ public class MarketDataService {
             new LiveRateCache(Duration.ofSeconds(liveCacheTtlSeconds), Ticker.systemTicker()),
             buildHistoricalCache(historicalCacheTtlSeconds),
             buildOhlcCache(historicalCacheTtlSeconds),
+            liveRatePublisher,
+            fxBaselineRefreshMs
+        );
+    }
+
+    MarketDataService(
+        RestClient.Builder restClientBuilder,
+        Clock clock,
+        String pairs,
+        long liveCacheTtlSeconds,
+        long historicalCacheTtlSeconds,
+        LiveRatePublisher liveRatePublisher
+    ) {
+        this(
+            restClientBuilder,
+            clock,
+            pairs,
+            liveCacheTtlSeconds,
+            historicalCacheTtlSeconds,
+            DEFAULT_FX_BASELINE_REFRESH_MS,
             liveRatePublisher
         );
     }
@@ -174,6 +199,28 @@ public class MarketDataService {
         Cache<HistoricalKey, List<OhlcBar>> ohlcCache,
         LiveRatePublisher liveRatePublisher
     ) {
+        this(
+            restClient,
+            clock,
+            configuredPairs,
+            liveRateCache,
+            historicalCache,
+            ohlcCache,
+            liveRatePublisher,
+            DEFAULT_FX_BASELINE_REFRESH_MS
+        );
+    }
+
+    MarketDataService(
+        RestClient restClient,
+        Clock clock,
+        List<String> configuredPairs,
+        LiveRateCache liveRateCache,
+        Cache<HistoricalKey, List<HistoricalPoint>> historicalCache,
+        Cache<HistoricalKey, List<OhlcBar>> ohlcCache,
+        LiveRatePublisher liveRatePublisher,
+        long fxBaselineRefreshMs
+    ) {
         this.restClient = restClient;
         this.objectMapper = new ObjectMapper();
         this.clock = clock;
@@ -184,6 +231,8 @@ public class MarketDataService {
         this.historicalCache = historicalCache;
         this.ohlcCache = ohlcCache;
         this.liveRatePublisher = liveRatePublisher == null ? NO_OP_PUBLISHER : liveRatePublisher;
+        this.fxBaselineRefreshMs = Math.max(0L, fxBaselineRefreshMs);
+        this.lastFxBaselineRefresh = new AtomicReference<>(clock.instant());
     }
 
     @Autowired
@@ -193,6 +242,10 @@ public class MarketDataService {
 
     public void setFxStreamActive(boolean active) {
         fxStreamActive.set(active);
+    }
+
+    public boolean isFxStreamActive() {
+        return fxStreamActive.get();
     }
 
     /**
@@ -208,7 +261,10 @@ public class MarketDataService {
         if (!configuredPairs.contains(normalized)) {
             return;
         }
-        Published published = capture(quoteBook.applyMid(normalized, mid));
+        Published published;
+        synchronized (publishMonitor) {
+            published = captureLocked(quoteBook.applyMid(normalized, mid));
+        }
         if (published != null) {
             deliver(published.generation(), published.snapshot(), published.changedPairs());
         }
@@ -219,16 +275,30 @@ public class MarketDataService {
      * A poll that finishes after the stream reconnects does not overwrite streamed mids.
      */
     public void refreshPolledQuotes(boolean includeFx) {
-        Map<String, LiveRate> loaded = new LinkedHashMap<>();
-        loaded.putAll(fetchCommodityRates());
-        if (includeFx && !fxStreamActive.get()) {
+        Map<String, LiveRate> loaded = new LinkedHashMap<>(fetchCommodityRates());
+        boolean streamActive = fxStreamActive.get();
+        boolean fallbackFx = includeFx && !streamActive;
+        boolean refreshBaseline = streamActive && isFxBaselineDue();
+        if (fallbackFx || refreshBaseline) {
             loaded.putAll(fetchFxRates());
+            lastFxBaselineRefresh.set(clock.instant());
         }
-        boolean overwriteFx = includeFx && !fxStreamActive.get();
-        Published published = capture(quoteBook.applyPolled(loaded, overwriteFx));
+        Published published;
+        synchronized (publishMonitor) {
+            boolean overwriteFx = includeFx && !fxStreamActive.get();
+            published = captureLocked(quoteBook.applyPolled(loaded, overwriteFx));
+        }
         if (published != null) {
             deliver(published.generation(), published.snapshot(), published.changedPairs());
         }
+    }
+
+    private boolean isFxBaselineDue() {
+        if (fxBaselineRefreshMs <= 0L) {
+            return false;
+        }
+        Instant last = lastFxBaselineRefresh.get();
+        return last == null || !clock.instant().isBefore(last.plusMillis(fxBaselineRefreshMs));
     }
 
     private static Cache<HistoricalKey, List<HistoricalPoint>> buildHistoricalCache(long ttlSeconds) {
@@ -288,13 +358,11 @@ public class MarketDataService {
         deliver(published.generation(), published.snapshot(), published.changedPairs());
     }
 
-    private Published capture(Set<String> changed) {
+    private Published captureLocked(Set<String> changed) {
         if (changed == null || changed.isEmpty()) {
             return null;
         }
-        synchronized (publishMonitor) {
-            return new Published(publishedGeneration.incrementAndGet(), quoteBook.snapshot(), changed);
-        }
+        return new Published(publishedGeneration.incrementAndGet(), quoteBook.snapshot(), changed);
     }
 
     private record Published(long generation, Map<String, LiveRate> snapshot, Set<String> changedPairs) {
@@ -311,7 +379,7 @@ public class MarketDataService {
             return;
         }
         try {
-            publisher.publishEvent(new LiveQuotesUpdated(snapshot, changedPairs));
+            publisher.publishEvent(new LiveQuotesUpdated(generation, snapshot, changedPairs));
         } catch (RuntimeException exception) {
             log.warn("Quote update was pushed but alert scheduling failed: {}", exception.toString());
         }
@@ -321,6 +389,7 @@ public class MarketDataService {
         Map<String, LiveRate> rates = new LinkedHashMap<>();
         rates.putAll(fetchCommodityRates());
         rates.putAll(fetchFxRates());
+        lastFxBaselineRefresh.set(clock.instant());
 
         Map<String, LiveRate> ordered = new LinkedHashMap<>();
         for (String pair : configuredPairs) {
