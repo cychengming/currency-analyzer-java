@@ -1,5 +1,6 @@
 package com.currencyanalyzer.ai.provider;
 
+import com.currencyanalyzer.ai.chat.AiAssistantProperties;
 import com.currencyanalyzer.ai.provider.AiProvider.Completion;
 import com.currencyanalyzer.ai.provider.AiProvider.ToolCall;
 import com.currencyanalyzer.ai.provider.AiProvider.ToolDefinition;
@@ -8,6 +9,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -36,13 +38,33 @@ public class DeepSeekAiProvider implements AiProvider {
     private final String model;
     private final Duration requestTimeout;
     private final int maxOutputTokens;
+    private final double defaultTemperature;
 
+    public DeepSeekAiProvider(
+        String baseUrl,
+        String apiKey,
+        String model,
+        int requestTimeoutSeconds,
+        int maxOutputTokens
+    ) {
+        this(
+            baseUrl,
+            apiKey,
+            model,
+            requestTimeoutSeconds,
+            maxOutputTokens,
+            AiAssistantProperties.DEFAULT_TEMPERATURE
+        );
+    }
+
+    @Autowired
     public DeepSeekAiProvider(
         @Value("${app.ai.deepseek.base-url:https://api.deepseek.com}") String baseUrl,
         @Value("${app.ai.deepseek.api-key:}") String apiKey,
         @Value("${app.ai.model:deepseek-flash}") String model,
         @Value("${app.ai.request-timeout-seconds:60}") int requestTimeoutSeconds,
-        @Value("${app.ai.max-output-tokens:8192}") int maxOutputTokens
+        @Value("${app.ai.max-output-tokens:8192}") int maxOutputTokens,
+        @Value("${app.ai.temperature:0.2}") double temperature
     ) {
         this.httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -52,6 +74,7 @@ public class DeepSeekAiProvider implements AiProvider {
         this.model = model;
         this.requestTimeout = Duration.ofSeconds(requestTimeoutSeconds);
         this.maxOutputTokens = maxOutputTokens;
+        this.defaultTemperature = AiAssistantProperties.clampTemperature(temperature);
     }
 
     @Override
@@ -72,7 +95,19 @@ public class DeepSeekAiProvider implements AiProvider {
         BooleanSupplier isCancelled,
         boolean thinking
     ) {
-        consume(messages, onText, onReasoning, isCancelled, thinking);
+        stream(messages, onText, onReasoning, isCancelled, thinking, defaultTemperature);
+    }
+
+    @Override
+    public void stream(
+        List<Message> messages,
+        Consumer<String> onText,
+        Consumer<String> onReasoning,
+        BooleanSupplier isCancelled,
+        boolean thinking,
+        double temperature
+    ) {
+        consume(messages, onText, onReasoning, isCancelled, thinking, temperature);
     }
 
     @Override
@@ -82,6 +117,18 @@ public class DeepSeekAiProvider implements AiProvider {
         Consumer<String> onReasoning,
         BooleanSupplier isCancelled,
         boolean thinking
+    ) {
+        return consume(messages, onText, onReasoning, isCancelled, thinking, defaultTemperature);
+    }
+
+    @Override
+    public AiProvider.ModelUsage consume(
+        List<Message> messages,
+        Consumer<String> onText,
+        Consumer<String> onReasoning,
+        BooleanSupplier isCancelled,
+        boolean thinking,
+        double temperature
     ) {
         if (apiKey.isBlank()) {
             throw new AiProviderException(AiProviderException.DEEPSEEK_KEY_MISSING);
@@ -94,6 +141,7 @@ public class DeepSeekAiProvider implements AiProvider {
             body.put("stream", true);
             body.put("stream_options", Map.of("include_usage", true));
             body.put("max_tokens", maxOutputTokens);
+            body.put("temperature", AiAssistantProperties.clampTemperature(temperature));
             body.put("thinking", Map.of("type", thinking ? "enabled" : "disabled"));
             String payload = objectMapper.writeValueAsString(body);
             HttpRequest request = HttpRequest.newBuilder()
@@ -162,6 +210,16 @@ public class DeepSeekAiProvider implements AiProvider {
         List<ToolDefinition> tools,
         BooleanSupplier isCancelled
     ) {
+        return complete(messages, tools, isCancelled, defaultTemperature);
+    }
+
+    @Override
+    public Completion complete(
+        List<Turn> messages,
+        List<ToolDefinition> tools,
+        BooleanSupplier isCancelled,
+        double temperature
+    ) {
         if (isCancelled.getAsBoolean()) {
             return Completion.NONE;
         }
@@ -175,6 +233,7 @@ public class DeepSeekAiProvider implements AiProvider {
             body.put("messages", messages.stream().map(DeepSeekAiProvider::messageBody).toList());
             body.put("stream", false);
             body.put("max_tokens", maxOutputTokens);
+            body.put("temperature", AiAssistantProperties.clampTemperature(temperature));
             body.put("thinking", Map.of("type", "enabled"));
             if (!tools.isEmpty()) {
                 body.put("tools", tools.stream().map(DeepSeekAiProvider::toolBody).toList());

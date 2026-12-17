@@ -1,5 +1,9 @@
 package com.currencyanalyzer.ai.chat;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.currencyanalyzer.ai.knowledge.KnowledgeRetriever;
 import com.currencyanalyzer.ai.provider.AiProvider;
 import com.currencyanalyzer.ai.provider.AiProviderException;
@@ -8,6 +12,8 @@ import com.currencyanalyzer.ai.tools.AssistantTools;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -15,11 +21,13 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,10 +36,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class AiUsageAndMetricsTests {
@@ -262,7 +272,26 @@ class AiUsageAndMetricsTests {
             JdbcTemplate jdbc = new JdbcTemplate(dataSource);
             AiConversationRepository convRepo = new AiConversationRepository(jdbc);
             AiUsageRepository usageRepo = new AiUsageRepository(jdbc);
-            Clock fixedClock = Clock.fixed(Instant.parse("2026-11-25T10:00:00Z"), ZoneOffset.UTC);
+            // Recent messages are ordered by created_at, then id. A frozen clock gives both
+            // user rows the same timestamp, so a random UUID can make the earlier quote the
+            // latest message and choose temperature 0.0 again.
+            AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-11-25T10:00:00Z"));
+            Clock clock = new Clock() {
+                @Override
+                public ZoneId getZone() {
+                    return ZoneOffset.UTC;
+                }
+
+                @Override
+                public Clock withZone(ZoneId zone) {
+                    return this;
+                }
+
+                @Override
+                public Instant instant() {
+                    return now.getAndUpdate(current -> current.plusSeconds(1));
+                }
+            };
             SimpleMeterRegistry registry = new SimpleMeterRegistry();
             AiMetrics metrics = new AiMetrics(registry);
             AiAssistantProperties props = new AiAssistantProperties();
@@ -288,10 +317,11 @@ class AiUsageAndMetricsTests {
                 anyList(),
                 any(SpringAiChatRunner.StreamListener.class),
                 any(BooleanSupplier.class),
-                anyString()
+                anyString(),
+                anyDouble()
             );
 
-            AiUsageService usageService = new AiUsageService(usageRepo, fixedClock, metrics, props);
+            AiUsageService usageService = new AiUsageService(usageRepo, clock, metrics, props);
             AiConversationService service = new AiConversationService(
                 convRepo,
                 mock(AiProvider.class),
@@ -299,11 +329,18 @@ class AiUsageAndMetricsTests {
                 springAiRunner,
                 mock(KnowledgeRetriever.class),
                 usageService,
-                new AiRuntimeSupport(fixedClock, metrics, props),
+                new AiRuntimeSupport(clock, metrics, props),
                 new AssistantModelCatalog(props)
             );
 
+            Logger serviceLog = (Logger) LoggerFactory.getLogger(AiConversationService.class);
+            Level previousLogLevel = serviceLog.getLevel();
+            serviceLog.setLevel(Level.INFO);
+            ListAppender<ILoggingEvent> temperatureLogs = new ListAppender<>();
+            temperatureLogs.start();
+            serviceLog.addAppender(temperatureLogs);
             UUID convId = service.create("alice").id();
+            try {
             assertTrue(service.streamMessage("alice", convId, "Check EUR/USD", new SseEmitter(10_000L)));
             waitUntilIdle(registry);
 
@@ -316,6 +353,16 @@ class AiUsageAndMetricsTests {
                 convId.toString()
             );
             assertEquals("resp-spring-1", storedRespId);
+            ArgumentCaptor<Double> samplingTemperature = ArgumentCaptor.forClass(Double.class);
+            verify(springAiRunner).answer(
+                anyString(),
+                anyList(),
+                any(SpringAiChatRunner.StreamListener.class),
+                any(BooleanSupplier.class),
+                anyString(),
+                samplingTemperature.capture()
+            );
+            assertEquals(0.0, samplingTemperature.getValue(), 0.0);
 
             List<AiMessage> loadedMessages = convRepo.findConversationMessages(convId);
             assertEquals(2, loadedMessages.size());
@@ -347,6 +394,23 @@ class AiUsageAndMetricsTests {
                 () -> service.streamMessage("alice", convId, "Over quota", new SseEmitter(10_000L))
             );
             assertEquals(0.0, registry.get("currency_analyzer_ai_active_streams").gauge().value());
+
+            List<ILoggingEvent> chosenTemperatures = temperatureLogs.list.stream()
+                .filter(event -> "Assistant sampling temperature {}".equals(event.getMessage()))
+                .toList();
+            assertEquals(2, chosenTemperatures.size());
+            assertEquals(Level.INFO, chosenTemperatures.get(0).getLevel());
+            assertEquals(1, chosenTemperatures.get(0).getArgumentArray().length);
+            assertEquals(0.0, ((Number) chosenTemperatures.get(0).getArgumentArray()[0]).doubleValue(), 0.0);
+            assertEquals("Assistant sampling temperature 0.0", chosenTemperatures.get(0).getFormattedMessage());
+            assertEquals(Level.INFO, chosenTemperatures.get(1).getLevel());
+            assertEquals(1, chosenTemperatures.get(1).getArgumentArray().length);
+            assertEquals(0.2, ((Number) chosenTemperatures.get(1).getArgumentArray()[0]).doubleValue(), 0.0);
+            assertEquals("Assistant sampling temperature 0.2", chosenTemperatures.get(1).getFormattedMessage());
+            } finally {
+                serviceLog.detachAppender(temperatureLogs);
+                serviceLog.setLevel(previousLogLevel);
+            }
         } finally {
             dataSource.destroy();
         }

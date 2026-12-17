@@ -24,12 +24,32 @@ public interface AiProvider {
         stream(messages, onText, onReasoning, isCancelled);
     }
 
+    default void stream(
+        List<Message> messages,
+        Consumer<String> onText,
+        Consumer<String> onReasoning,
+        BooleanSupplier isCancelled,
+        boolean thinking,
+        double temperature
+    ) {
+        stream(messages, onText, onReasoning, isCancelled, thinking);
+    }
+
     default Completion complete(
         List<Turn> messages,
         List<ToolDefinition> tools,
         BooleanSupplier isCancelled
     ) {
         return Completion.NONE;
+    }
+
+    default Completion complete(
+        List<Turn> messages,
+        List<ToolDefinition> tools,
+        BooleanSupplier isCancelled,
+        double temperature
+    ) {
+        return complete(messages, tools, isCancelled);
     }
 
     record Message(String role, String content) {
@@ -85,6 +105,17 @@ public interface AiProvider {
     ) {
         stream(messages, onText, onReasoning, isCancelled, thinking);
         return ModelUsage.NONE;
+    }
+
+    default ModelUsage consume(
+        List<Message> messages,
+        Consumer<String> onText,
+        Consumer<String> onReasoning,
+        BooleanSupplier isCancelled,
+        boolean thinking,
+        double temperature
+    ) {
+        return consume(messages, onText, onReasoning, isCancelled, thinking);
     }
 
     record Completion(

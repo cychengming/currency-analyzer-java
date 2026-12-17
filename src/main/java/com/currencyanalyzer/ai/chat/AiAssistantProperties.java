@@ -7,8 +7,14 @@ import java.math.BigDecimal;
 @ConfigurationProperties(prefix = "app.ai")
 public class AiAssistantProperties {
 
+    public static final double DEFAULT_TEMPERATURE = 0.2;
+    public static final double DEFAULT_QUOTE_TEMPERATURE = 0.0;
+    public static final double MAX_TEMPERATURE = 2.0;
+
     private String provider = "deepseek";
     private String model = "deepseek-flash";
+    private double temperature = DEFAULT_TEMPERATURE;
+    private double quoteTemperature = DEFAULT_QUOTE_TEMPERATURE;
     private int maxInputChars = 8000;
     private int maxConcurrentPerUser = 2;
     private int maxConcurrentGlobal = 32;
@@ -31,6 +37,32 @@ public class AiAssistantProperties {
 
     public void setModel(String model) {
         this.model = model == null || model.isBlank() ? "deepseek-flash" : model.trim();
+    }
+
+    public double getTemperature() {
+        return temperature;
+    }
+
+    public void setTemperature(double temperature) {
+        this.temperature = clampTemperature(temperature);
+    }
+
+    public double getQuoteTemperature() {
+        return quoteTemperature;
+    }
+
+    public void setQuoteTemperature(double quoteTemperature) {
+        this.quoteTemperature = clampTemperature(quoteTemperature);
+    }
+
+    /**
+     * Closed range 0.0 through 2.0. Zero is a real sampling setting.
+     */
+    public static double clampTemperature(double value) {
+        if (Double.isNaN(value) || value < 0.0) {
+            return 0.0;
+        }
+        return Math.min(value, MAX_TEMPERATURE);
     }
 
     public DeepSeek getDeepseek() {

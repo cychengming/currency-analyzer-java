@@ -70,4 +70,16 @@ class RetrievalIntentGateTests {
         ));
         assertTrue(RetrievalIntentGate.shouldPreRetrieve(null, "fallback query"));
     }
+
+    @Test
+    void selectsDeterministicSamplingForQuoteAndIndicatorQuestions() {
+        assertTrue(RetrievalIntentGate.prefersDeterministicSampling("What is EUR/USD now?"));
+        assertTrue(RetrievalIntentGate.prefersDeterministicSampling("EUR/USD RSI"));
+        assertTrue(RetrievalIntentGate.prefersDeterministicSampling("explain RSI on EUR/USD"));
+        assertFalse(RetrievalIntentGate.prefersDeterministicSampling("Explain the Kelly formula"));
+        assertFalse(RetrievalIntentGate.prefersDeterministicSampling("暂停预警"));
+        assertFalse(RetrievalIntentGate.prefersDeterministicSampling("pause my alert"));
+        assertFalse(RetrievalIntentGate.prefersDeterministicSampling("   "));
+        assertFalse(RetrievalIntentGate.prefersDeterministicSampling(null));
+    }
 }

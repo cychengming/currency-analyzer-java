@@ -1,5 +1,6 @@
 package com.currencyanalyzer.ai.springai;
 
+import com.currencyanalyzer.ai.chat.AiAssistantProperties;
 import com.currencyanalyzer.ai.chat.AssistantModelCatalog;
 import com.google.genai.Client;
 import com.google.genai.types.HttpOptions;
@@ -36,12 +37,18 @@ public class AssistantSpringAiConfiguration {
         @Value("${app.ai.request-timeout-seconds:60}") int timeoutSeconds,
         @Value("${app.ai.gemini.api-key:}") String geminiKey,
         @Value("${app.ai.gemini.model:gemini-2.5-flash}") String geminiModel,
+        @Value("${app.ai.temperature:0.2}") double temperature,
         AssistantModelCatalog catalog
     ) {
+        double explanatoryTemperature = AiAssistantProperties.clampTemperature(temperature);
         ChatModel deepSeek = deepSeekKey == null || deepSeekKey.isBlank()
             ? null
-            : deepSeekChatModel(baseUrl, deepSeekKey, flashModel, maxOutputTokens, timeoutSeconds);
-        ChatModel gemini = geminiChatModel(geminiKey, geminiModel, maxOutputTokens, timeoutSeconds);
+            : deepSeekChatModel(
+                baseUrl, deepSeekKey, flashModel, maxOutputTokens, timeoutSeconds, explanatoryTemperature
+            );
+        ChatModel gemini = geminiChatModel(
+            geminiKey, geminiModel, maxOutputTokens, timeoutSeconds, explanatoryTemperature
+        );
         return new AssistantChatModelRouter(deepSeek, gemini, catalog);
     }
 
@@ -51,6 +58,19 @@ public class AssistantSpringAiConfiguration {
         String model,
         int maxOutputTokens,
         int timeoutSeconds
+    ) {
+        return deepSeekChatModel(
+            baseUrl, apiKey, model, maxOutputTokens, timeoutSeconds, AiAssistantProperties.DEFAULT_TEMPERATURE
+        );
+    }
+
+    static ChatModel deepSeekChatModel(
+        String baseUrl,
+        String apiKey,
+        String model,
+        int maxOutputTokens,
+        int timeoutSeconds,
+        double temperature
     ) {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(Duration.ofSeconds(10));
@@ -65,12 +85,25 @@ public class AssistantSpringAiConfiguration {
         DeepSeekChatOptions options = DeepSeekChatOptions.builder()
             .model(model)
             .maxTokens(maxOutputTokens)
+            .temperature(AiAssistantProperties.clampTemperature(temperature))
             .enableThinking()
             .build();
         return DeepSeekChatModel.builder().deepSeekApi(api).options(options).build();
     }
 
     static ChatModel geminiChatModel(String apiKey, String model, int maxOutputTokens, int timeoutSeconds) {
+        return geminiChatModel(
+            apiKey, model, maxOutputTokens, timeoutSeconds, AiAssistantProperties.DEFAULT_TEMPERATURE
+        );
+    }
+
+    static ChatModel geminiChatModel(
+        String apiKey,
+        String model,
+        int maxOutputTokens,
+        int timeoutSeconds,
+        double temperature
+    ) {
         if (apiKey == null || apiKey.isBlank()) {
             return null;
         }
@@ -81,6 +114,7 @@ public class AssistantSpringAiConfiguration {
         GoogleGenAiChatOptions options = GoogleGenAiChatOptions.builder()
             .model(model == null || model.isBlank() ? "gemini-2.5-flash" : model.trim())
             .maxOutputTokens(maxOutputTokens)
+            .temperature(AiAssistantProperties.clampTemperature(temperature))
             .build();
         return GoogleGenAiChatModel.builder().genAiClient(client).options(options).build();
     }
