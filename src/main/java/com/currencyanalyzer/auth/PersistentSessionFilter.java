@@ -35,13 +35,7 @@ public final class PersistentSessionFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
-        if (path == null || !path.startsWith("/api/")) {
-            return true;
-        }
-        return "/api/auth/login".equals(path)
-            || "/api/auth/register".equals(path)
-            || "/api/auth/csrf".equals(path);
+        return SessionAuthPaths.skipsSessionAuthentication(request);
     }
 
     @Override

@@ -110,6 +110,7 @@ public class WebSecurityConfig {
                     "/actuator/prometheus",
                     "/metrics"
                 ).permitAll()
+                // GET /api/live-rates and /ws/live-rates both stay on this authenticated rule.
                 .anyRequest().authenticated()
             )
             .formLogin(form -> form.disable())

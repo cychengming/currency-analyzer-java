@@ -4,6 +4,8 @@ import com.github.benmanes.caffeine.cache.Ticker;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -109,6 +111,30 @@ class LiveRateCacheTests {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void notifiesOnlyWhenASnapshotIsStored() {
+        MutableTicker ticker = new MutableTicker();
+        LiveRateCache cache = new LiveRateCache(Duration.ofSeconds(60), ticker);
+        List<Long> generations = new ArrayList<>();
+        LiveRateCache.FreshRateListener listener = (generation, snapshot) -> generations.add(generation);
+
+        cache.get(() -> Map.of("EUR/USD", EUR_USD), listener);
+        cache.get(() -> Map.of("EUR/USD", new LiveRate(9, 9, 9)), listener);
+        ticker.advance(Duration.ofSeconds(60));
+        assertThat(cache.get(() -> Map.of(), listener)).isEmpty();
+        assertThatThrownBy(() -> cache.get(() -> {
+            throw new IllegalStateException("provider down");
+        }, listener)).isInstanceOf(IllegalStateException.class);
+
+        Map<String, LiveRate> refreshed = cache.get(
+            () -> Map.of("GBP/USD", new LiveRate(1.2, 0.1, 1.0)),
+            listener
+        );
+
+        assertThat(refreshed).containsOnlyKeys("GBP/USD");
+        assertThat(generations).containsExactly(1L, 2L);
     }
 
     @Test
