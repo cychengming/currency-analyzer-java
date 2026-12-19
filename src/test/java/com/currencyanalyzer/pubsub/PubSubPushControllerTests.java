@@ -13,6 +13,7 @@ import com.currencyanalyzer.ai.rag.RagDocumentService;
 import com.currencyanalyzer.ai.rag.RagDocumentService.StorageEventResult;
 import com.currencyanalyzer.alerts.AlertEvaluationService;
 import com.currencyanalyzer.alerts.AlertNotificationService;
+import com.currencyanalyzer.quant.pipeline.IncrementalOhlcSyncService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -363,7 +364,8 @@ class PubSubPushControllerTests {
         PubSubPushController controller = new PubSubPushController(
             mock(AlertEvaluationService.class),
             mock(AlertNotificationService.class),
-            emptyProvider
+            emptyProvider,
+            mock(IncrementalOhlcSyncService.class)
         );
 
         StorageEventResult result = controller.handleGcsRagSync(new PubSubPushController.PubSubPushEnvelope(
