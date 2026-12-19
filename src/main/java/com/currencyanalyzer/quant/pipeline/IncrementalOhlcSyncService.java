@@ -6,7 +6,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
@@ -141,15 +140,23 @@ public class IncrementalOhlcSyncService {
         return List.copyOf(reports);
     }
 
-    @Scheduled(cron = "${app.market.incremental-sync-cron:0 15 17 * * MON-FRI}", zone = "America/New_York")
-    public void runScheduledPostCloseSync() {
+    public boolean isPostCloseSyncEnabled() {
+        return scheduledSyncEnabled;
+    }
+
+    /**
+     * Runs the post-NY-close incremental load. Production invokes this from the
+     * OIDC Pub/Sub push path so Cloud Run scale-to-zero can wake the work.
+     */
+    public List<OhlcSyncReport> runPostCloseSync() {
         if (!scheduledSyncEnabled) {
-            return;
+            return List.of();
         }
         List<OhlcSyncReport> reports = syncConfiguredPairs();
         int totalWritten = reports.stream().mapToInt(OhlcSyncReport::barsWritten).sum();
-        log.info("Completed scheduled post-NY-close OHLC sync across {} pairs ({} bars written)",
+        log.info("Completed post-NY-close OHLC sync across {} pairs ({} bars written)",
             reports.size(), totalWritten);
+        return reports;
     }
 
     /**

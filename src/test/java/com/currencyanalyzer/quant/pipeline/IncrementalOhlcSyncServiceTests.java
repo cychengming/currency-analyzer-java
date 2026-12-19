@@ -125,7 +125,7 @@ class IncrementalOhlcSyncServiceTests {
             // Scheduled runner respects flag and handles per-pair errors gracefully
             when(marketData.configuredPairs()).thenReturn(List.of("USD/JPY", "GOLD/USD"));
             when(marketData.fetchHistoricalOhlc(eq("GOLD/USD"), anyInt())).thenThrow(new IllegalStateException("upstream down"));
-            syncService.runScheduledPostCloseSync();
+            syncService.runPostCloseSync();
 
             // Cooldown prevents hammering on repeated empty responses
             when(marketData.fetchHistoricalOhlc(eq("EUR/USD"), anyInt())).thenReturn(List.of());
@@ -136,7 +136,8 @@ class IncrementalOhlcSyncServiceTests {
             // Disabled scheduled runner performs no upstream calls
             MarketDataService unused = mock(MarketDataService.class);
             IncrementalOhlcSyncService disabled = new IncrementalOhlcSyncService(repo, unused, clock, 3650, false);
-            disabled.runScheduledPostCloseSync();
+            assertThat(disabled.isPostCloseSyncEnabled()).isFalse();
+            assertThat(disabled.runPostCloseSync()).isEmpty();
             verifyNoInteractions(unused);
 
             assertThatThrownBy(() -> syncService.syncPair("  "))

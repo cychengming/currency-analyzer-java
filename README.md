@@ -6,7 +6,7 @@ Quant-assisted discretionary FX and metals trading workstation built with **Java
 
 ### Markets & Market Data (`marketdata`, `V10`)
 - Cached live spot quotes and up to 10 years (`MARKET_OHLC_BACKFILL_DAYS=3650`) of daily OHLC history alongside central-bank policy rates in PostgreSQL (`ohlc_history`, `policy_rate_history`).
-- Post-New-York-close (`5:00 PM America/New_York`, cron `0 15 17 * * MON-FRI`) incremental delta synchronization (`IncrementalOhlcSyncService`) with lazy read-through backfill.
+- Post-New-York-close incremental delta synchronization (`IncrementalOhlcSyncService`) triggered by OIDC Pub/Sub push at `/internal/pubsub/ohlc-post-close-sync`, with lazy read-through backfill. Cloud Scheduler at 17:15 `America/New_York` on weekdays is created outside this repository.
 - Interactive `Markets` workspace in the static UI (`src/main/resources/static`) with pair search, financial candlestick/line charts, and quick jump into pair detail.
 
 ### 5-Stage Quant Pipeline & Strategy Lab (`quant.pipeline`)
@@ -24,7 +24,7 @@ Quant-assisted discretionary FX and metals trading workstation built with **Java
 
 ### Alerts & GCP Pub/Sub Pipeline (`alerts`, `pubsub`, `V8`)
 - User-scoped alert rules (`cross_above`, `cross_below`, `pct_move`, `ma_crossover`), personal alert inbox, and top-bar unread bell popover.
-- OIDC-authenticated GCP Pub/Sub push endpoints (`/internal/pubsub/monitoring-tick`, `/internal/pubsub/alert-notify`, `/internal/pubsub/gcs-rag-sync`) with delivery cooldowns (`ALERT_COOLDOWN_SECONDS`) via Resend email or webhook.
+- OIDC-authenticated GCP Pub/Sub push endpoints (`/internal/pubsub/monitoring-tick`, `/internal/pubsub/ohlc-post-close-sync`, `/internal/pubsub/alert-notify`, `/internal/pubsub/gcs-rag-sync`) with delivery cooldowns (`ALERT_COOLDOWN_SECONDS`) via Resend email or webhook.
 
 ### Hybrid RAG Knowledge Base (`ai.rag`, `storage`, `V5–V7`)
 - Curated `.md` and `.txt` guides, 1-page vetted strategy cards, and scenario SOPs stored in Google Cloud Storage (`STORAGE_PROVIDER=gcs`) or local disk (`STORAGE_PROVIDER=local`).
@@ -126,7 +126,7 @@ All configuration lives in `src/main/resources/application.yml`:
 | **RAG & Storage** | `RAG_ENABLED`, `STORAGE_PROVIDER`, `GCP_STORAGE_BUCKET`, `GCP_STORAGE_PREFIX`, `RAG_SYNC_ON_STARTUP`, `RAG_ADMIN_USERS`, `AI_KNOWLEDGE_RETRIEVAL` | `true`, `gcs`, `currency-analyze`, `knowledge`, `true`, empty, `vector` |
 | **Embeddings Cache** | `AI_EMBEDDING_MODEL_URI`, `AI_EMBEDDING_TOKENIZER_URI`, `AI_EMBEDDING_CACHE` | HuggingFace MiniLM quantized ONNX -> `~/.cache/currency-analyzer/embeddings` |
 | **MCP Client** | `MCP_CLIENT_ENABLED`, `MCP_CLIENT_INITIALIZED`, `APP_MCP_CLIENT_ENABLED`, `APP_MCP_COINGECKO_ENABLED` | `false`, `false`, `false`, `false` |
-| **Market Sync** | `MARKET_OHLC_BACKFILL_DAYS`, `MARKET_INCREMENTAL_SYNC_ENABLED`, `MARKET_INCREMENTAL_SYNC_CRON` | `3650`, `true`, `0 15 17 * * MON-FRI` |
+| **Market Sync** | `MARKET_OHLC_BACKFILL_DAYS`, `MARKET_INCREMENTAL_SYNC_ENABLED` | `3650`, `true` |
 | **Pub/Sub & Alerts** | `PUBSUB_ENABLED`, `PUBSUB_PUSH_AUDIENCE`, `PUBSUB_PUSH_SERVICE_ACCOUNT`, `PUBSUB_ALERTS_TOPIC`, `RESEND_API_KEY`, `ALERT_WEBHOOK_URL` | `false`, empty |
 | **Auth** | `AUTH_REGISTRATION_ENABLED`, `SESSION_COOKIE_SECURE` | `true`, `false` |
 
