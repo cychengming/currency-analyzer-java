@@ -4,23 +4,32 @@ import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
 import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertPreference;
 import com.currencyanalyzer.alerts.UserAlertRuleRepository.AlertRule;
 import com.currencyanalyzer.alerts.UserAlertRuleRepository.UserAlertEntry;
+import com.currencyanalyzer.auth.UserRepository;
 import com.currencyanalyzer.marketdata.HistoricalPoint;
 import com.currencyanalyzer.marketdata.LiveRate;
 import com.currencyanalyzer.marketdata.MarketDataService;
+import com.currencyanalyzer.marketdata.UserAlertNotice;
+import com.currencyanalyzer.marketdata.UserAlertPush;
 import com.currencyanalyzer.pubsub.AlertEventPublisher;
 import com.currencyanalyzer.pubsub.AlertTriggeredEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class AlertEvaluationService {
@@ -40,6 +49,12 @@ public class AlertEvaluationService {
     private final AlertEventPublisher eventPublisher;
     private final Clock clock;
     private final long alertCooldownSeconds;
+    private final long evalCacheTtlMs;
+    private final Object cacheLock = new Object();
+    private final Set<String> warnedUnconfiguredPairs = ConcurrentHashMap.newKeySet();
+    private CachedEvaluationState cachedState;
+    private UserRepository userRepository;
+    private UserAlertPush userAlertPush;
 
     @Autowired
     public AlertEvaluationService(
@@ -49,7 +64,8 @@ public class AlertEvaluationService {
         MarketDataService marketDataService,
         AlertEventPublisher eventPublisher,
         Clock clock,
-        @Value("${app.pubsub.alert-cooldown-seconds:3600}") long alertCooldownSeconds
+        @Value("${app.pubsub.alert-cooldown-seconds:3600}") long alertCooldownSeconds,
+        @Value("${app.market.alert-eval-cache-ms:5000}") long evalCacheTtlMs
     ) {
         this.repository = repository;
         this.userRuleRepository = userRuleRepository;
@@ -58,6 +74,34 @@ public class AlertEvaluationService {
         this.eventPublisher = eventPublisher;
         this.clock = clock;
         this.alertCooldownSeconds = Math.max(MIN_COOLDOWN_SECONDS, alertCooldownSeconds);
+        this.evalCacheTtlMs = Math.max(0L, evalCacheTtlMs);
+    }
+
+    AlertEvaluationService(
+        AlertMonitoringRepository repository,
+        UserAlertRuleRepository userRuleRepository,
+        AlertMonitoringService monitoringService,
+        MarketDataService marketDataService,
+        AlertEventPublisher eventPublisher,
+        Clock clock,
+        long alertCooldownSeconds
+    ) {
+        this(
+            repository,
+            userRuleRepository,
+            monitoringService,
+            marketDataService,
+            eventPublisher,
+            clock,
+            alertCooldownSeconds,
+            0L
+        );
+    }
+
+    @Autowired
+    public void bindUserAlertDelivery(UserRepository userRepository, UserAlertPush userAlertPush) {
+        this.userRepository = userRepository;
+        this.userAlertPush = userAlertPush;
     }
 
     AlertEvaluationService(
@@ -68,32 +112,127 @@ public class AlertEvaluationService {
         Clock clock,
         long alertCooldownSeconds
     ) {
-        this(repository, null, monitoringService, marketDataService, eventPublisher, clock, alertCooldownSeconds);
+        this(repository, null, monitoringService, marketDataService, eventPublisher, clock, alertCooldownSeconds, 0L);
+    }
+
+    @EventListener
+    public void onAlertConfigChanged(AlertConfigChangedEvent event) {
+        invalidateCache();
+    }
+
+    void invalidateCache() {
+        synchronized (cacheLock) {
+            cachedState = null;
+        }
     }
 
     public EvaluationSummary evaluateTick() {
-        if (!monitoringService.isMonitoringActive()) {
+        invalidateCache();
+        CachedEvaluationState state = loadFreshState(clock.millis());
+        if (!state.monitoringActive) {
             return new EvaluationSummary(STATUS_SKIPPED, "monitoring_disabled", 0, 0, List.of());
         }
-        Map<String, Object> settings = monitoringService.getSettings();
-        if (!Boolean.TRUE.equals(settings.get("enable_alerts"))) {
+        if (!Boolean.TRUE.equals(state.settings.get("enable_alerts"))) {
             return new EvaluationSummary(STATUS_SKIPPED, "alerts_disabled", 0, 0, List.of());
         }
 
-        Map<String, LiveRate> liveRates = marketDataService.fetchLiveRates();
-        if (userRuleRepository != null && userRuleRepository.countAllRules() > 0) {
-            return evaluateUserRules(liveRates);
-        }
-        return evaluateLegacyPreferences(settings, liveRates);
+        return evaluateLoaded(state, marketDataService.fetchLiveRates(), null);
     }
 
-    private EvaluationSummary evaluateLegacyPreferences(Map<String, Object> settings, Map<String, LiveRate> liveRates) {
+    /**
+     * Evaluates rules for pairs that just changed. Does not fetch quotes.
+     * Monitoring or alerts switched off skips the rules and leaves the rate push alone.
+     */
+    public EvaluationSummary evaluateChanged(Map<String, LiveRate> liveRates, Set<String> changedPairs) {
+        if (changedPairs == null || changedPairs.isEmpty()) {
+            return new EvaluationSummary(STATUS_SKIPPED, "no_changes", 0, 0, List.of());
+        }
+        CachedEvaluationState state = getEvaluationState();
+        if (!state.monitoringActive) {
+            return new EvaluationSummary(STATUS_SKIPPED, "monitoring_disabled", 0, 0, List.of());
+        }
+        if (!Boolean.TRUE.equals(state.settings.get("enable_alerts"))) {
+            return new EvaluationSummary(STATUS_SKIPPED, "alerts_disabled", 0, 0, List.of());
+        }
+        if (userRuleRepository != null
+            && state.totalRuleCount > 0
+            && Collections.disjoint(state.armedPairs, changedPairs)) {
+            return new EvaluationSummary("ok", null, 0, 0, List.of());
+        }
+        return evaluateLoaded(state, liveRates == null ? Map.of() : liveRates, changedPairs);
+    }
+
+    private CachedEvaluationState getEvaluationState() {
+        long nowMillis = clock.millis();
+        if (evalCacheTtlMs <= 0L) {
+            return loadFreshState(nowMillis);
+        }
+        synchronized (cacheLock) {
+            if (cachedState != null && nowMillis - cachedState.loadedAtMillis < evalCacheTtlMs) {
+                return cachedState;
+            }
+        }
+        CachedEvaluationState fresh = loadFreshState(nowMillis);
+        synchronized (cacheLock) {
+            cachedState = fresh;
+            return fresh;
+        }
+    }
+
+    private CachedEvaluationState loadFreshState(long nowMillis) {
+        if (!monitoringService.isMonitoringActive()) {
+            return new CachedEvaluationState(nowMillis, false, Map.of(), 0L, List.of(), Set.of());
+        }
+        Map<String, Object> settings = monitoringService.getSettings();
+        if (!Boolean.TRUE.equals(settings.get("enable_alerts"))) {
+            return new CachedEvaluationState(nowMillis, true, settings, 0L, List.of(), Set.of());
+        }
+        long totalRuleCount = userRuleRepository != null ? userRuleRepository.countAllRules() : 0L;
+        if (totalRuleCount <= 0L) {
+            return new CachedEvaluationState(nowMillis, true, settings, 0L, List.of(), Set.of());
+        }
+        List<AlertRule> armed = userRuleRepository.findAllArmedRules();
+        Set<String> pairs = new LinkedHashSet<>();
+        for (AlertRule rule : armed) {
+            if (rule.pair() != null) {
+                pairs.add(rule.pair());
+            }
+        }
+        return new CachedEvaluationState(
+            nowMillis,
+            true,
+            settings,
+            totalRuleCount,
+            new ArrayList<>(armed),
+            Set.copyOf(pairs)
+        );
+    }
+
+    private EvaluationSummary evaluateLoaded(
+        CachedEvaluationState state,
+        Map<String, LiveRate> liveRates,
+        Set<String> onlyPairs
+    ) {
+        if (userRuleRepository != null && state.totalRuleCount > 0) {
+            return evaluateUserRules(state.snapshotArmedRules(), liveRates, onlyPairs);
+        }
+        return evaluateLegacyPreferences(state.settings, liveRates, onlyPairs);
+    }
+
+    private EvaluationSummary evaluateLegacyPreferences(
+        Map<String, Object> settings,
+        Map<String, LiveRate> liveRates,
+        Set<String> onlyPairs
+    ) {
         double defaultThreshold = ((Number) settings.get("trend_threshold")).doubleValue();
         int defaultPeriod = ((Number) settings.get("detection_period")).intValue();
 
         int evaluated = 0;
         List<AlertEntry> triggered = new ArrayList<>();
         for (AlertPreference preference : monitoringService.getEffectivePreferences()) {
+            if (onlyPairs != null && !onlyPairs.contains(preference.pair())) {
+                continue;
+            }
             if (!preference.enabled()) {
                 continue;
             }
@@ -107,39 +246,69 @@ public class AlertEvaluationService {
                 .ifPresent(triggered::add);
         }
 
-        log.info("Monitoring tick evaluated={} triggered={}", evaluated, triggered.size());
+        if (onlyPairs == null) {
+            log.info("Monitoring tick evaluated={} triggered={}", evaluated, triggered.size());
+        } else {
+            log.debug("Quote change evaluated={} triggered={}", evaluated, triggered.size());
+        }
         return new EvaluationSummary("ok", null, evaluated, triggered.size(), List.copyOf(triggered));
     }
 
-    private EvaluationSummary evaluateUserRules(Map<String, LiveRate> liveRates) {
+    private EvaluationSummary evaluateUserRules(
+        List<AlertRule> armedRules,
+        Map<String, LiveRate> liveRates,
+        Set<String> onlyPairs
+    ) {
         Instant now = clock.instant();
         int evaluated = 0;
         List<AlertEntry> triggered = new ArrayList<>();
-        for (AlertRule rule : userRuleRepository.findAllArmedRules()) {
+        for (AlertRule rule : armedRules) {
+            if (onlyPairs != null && !onlyPairs.contains(rule.pair())) {
+                continue;
+            }
             LiveRate liveRate = liveRates.get(rule.pair());
             if (liveRate == null || liveRate.rate() <= 0) {
+                if (liveRate == null) {
+                    warnIfUnconfiguredPair(rule.pair());
+                }
                 continue;
             }
             evaluated++;
             evaluateSingleUserRule(rule, liveRate, now).ifPresent(triggered::add);
         }
 
-        log.info("Monitoring tick (v2 rules) evaluated={} triggered={}", evaluated, triggered.size());
+        if (onlyPairs == null) {
+            log.info("Monitoring tick (v2 rules) evaluated={} triggered={}", evaluated, triggered.size());
+        } else {
+            log.debug("Quote change (v2 rules) evaluated={} triggered={}", evaluated, triggered.size());
+        }
         return new EvaluationSummary("ok", null, evaluated, triggered.size(), List.copyOf(triggered));
+    }
+
+    private void warnIfUnconfiguredPair(String pair) {
+        if (pair == null || marketDataService == null) {
+            return;
+        }
+        List<String> configured = marketDataService.configuredPairs();
+        if (configured != null && !configured.isEmpty() && !configured.contains(pair)
+            && warnedUnconfiguredPairs.add(pair)) {
+            log.warn("Armed alert rule targets unconfigured pair {} and will not trigger", pair);
+        }
     }
 
     private Optional<AlertEntry> evaluateSingleUserRule(AlertRule rule, LiveRate liveRate, Instant now) {
         Optional<RuleMatch> matchOpt = matchUserRule(rule, liveRate);
         if (matchOpt.isEmpty()) {
-            userRuleRepository.updateLastEvaluatedRate(rule.id(), liveRate.rate(), now);
+            recordEvaluatedRate(rule, liveRate.rate(), now);
             return Optional.empty();
         }
 
         boolean claimed = claimUserRuleTrigger(rule, liveRate.rate(), now);
         if (!claimed) {
-            userRuleRepository.updateLastEvaluatedRate(rule.id(), liveRate.rate(), now);
+            recordEvaluatedRate(rule, liveRate.rate(), now);
             return Optional.empty();
         }
+        invalidateCache();
 
         RuleMatch match = matchOpt.get();
         UserAlertEntry saved = userRuleRepository.insertUserAlert(
@@ -162,6 +331,7 @@ public class AlertEvaluationService {
             log.warn("User alert {} saved for rule {} ({}) but Pub/Sub publish failed: {}",
                 saved.id(), rule.id(), rule.pair(), exception.getMessage());
         }
+        pushToOwner(rule, saved);
 
         return Optional.of(new AlertEntry(
             saved.id(),
@@ -175,6 +345,31 @@ public class AlertEvaluationService {
             saved.triggerValue(),
             saved.thresholdValue()
         ));
+    }
+
+    private void pushToOwner(AlertRule rule, UserAlertEntry saved) {
+        if (userAlertPush == null || userRepository == null || saved == null || saved.pair() == null) {
+            return;
+        }
+        try {
+            userRepository.findById(rule.userId()).ifPresent(account -> {
+                String username = account.username();
+                if (username == null || username.isBlank()) {
+                    return;
+                }
+                userAlertPush.pushToUsername(username, new UserAlertNotice(
+                    saved.id(),
+                    saved.pair(),
+                    saved.alertType(),
+                    saved.percentChange() == null ? 0 : saved.percentChange(),
+                    saved.oldRate() == null ? 0 : saved.oldRate(),
+                    saved.newRate() == null ? 0 : saved.newRate(),
+                    saved.timestamp()
+                ));
+            });
+        } catch (RuntimeException exception) {
+            log.warn("User alert {} was saved but the socket push failed", saved.id());
+        }
     }
 
     private boolean claimUserRuleTrigger(AlertRule rule, double currentRate, Instant now) {
@@ -264,6 +459,7 @@ public class AlertEvaluationService {
         } catch (RuntimeException exception) {
             log.warn("Alert {} saved for {} but Pub/Sub publish failed: {}", saved.id(), pair, exception.getMessage());
         }
+        // Legacy rows have no user id, so they are not pushed on the socket.
         return Optional.of(saved);
     }
 
@@ -426,6 +622,76 @@ public class AlertEvaluationService {
 
     private static double round2(double value) {
         return Math.round(value * 100.0) / 100.0;
+    }
+
+    private void recordEvaluatedRate(AlertRule rule, double rate, Instant now) {
+        if (rule.lastEvaluatedRate() != null && Double.compare(rule.lastEvaluatedRate(), rate) == 0) {
+            return;
+        }
+        userRuleRepository.updateLastEvaluatedRate(rule.id(), rate, now);
+        synchronized (cacheLock) {
+            if (cachedState != null) {
+                cachedState.updateRuleRate(rule.id(), rate, now);
+            }
+        }
+    }
+
+    private static final class CachedEvaluationState {
+        private final long loadedAtMillis;
+        private final boolean monitoringActive;
+        private final Map<String, Object> settings;
+        private final long totalRuleCount;
+        private final List<AlertRule> armedRules;
+        private final Set<String> armedPairs;
+
+        private CachedEvaluationState(
+            long loadedAtMillis,
+            boolean monitoringActive,
+            Map<String, Object> settings,
+            long totalRuleCount,
+            List<AlertRule> armedRules,
+            Set<String> armedPairs
+        ) {
+            this.loadedAtMillis = loadedAtMillis;
+            this.monitoringActive = monitoringActive;
+            this.settings = settings;
+            this.totalRuleCount = totalRuleCount;
+            this.armedRules = armedRules;
+            this.armedPairs = armedPairs;
+        }
+
+        private synchronized List<AlertRule> snapshotArmedRules() {
+            return List.copyOf(armedRules);
+        }
+
+        private synchronized void updateRuleRate(UUID ruleId, double rate, Instant now) {
+            for (int index = 0; index < armedRules.size(); index++) {
+                AlertRule existing = armedRules.get(index);
+                if (existing.id().equals(ruleId)) {
+                    armedRules.set(index, new AlertRule(
+                        existing.id(),
+                        existing.userId(),
+                        existing.pair(),
+                        existing.nickname(),
+                        existing.conditionType(),
+                        existing.targetValue(),
+                        existing.windowDays(),
+                        existing.maShortPeriod(),
+                        existing.maLongPeriod(),
+                        existing.signalType(),
+                        existing.frequency(),
+                        existing.cooldownSeconds(),
+                        existing.notifyEmail(),
+                        existing.status(),
+                        rate,
+                        existing.lastTriggeredAt(),
+                        existing.createdAt(),
+                        now
+                    ));
+                    return;
+                }
+            }
+        }
     }
 
     private record RuleMatch(

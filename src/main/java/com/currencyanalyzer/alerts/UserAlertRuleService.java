@@ -7,6 +7,8 @@ import com.currencyanalyzer.marketdata.MarketDataService;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
@@ -53,6 +55,7 @@ public class UserAlertRuleService {
     private final UserAlertRuleRepository repository;
     private final MarketDataService marketDataService;
     private final Clock clock;
+    private ApplicationEventPublisher configEventPublisher;
 
     public UserAlertRuleService(
         UserAlertRuleRepository repository,
@@ -62,6 +65,11 @@ public class UserAlertRuleService {
         this.repository = repository;
         this.marketDataService = marketDataService;
         this.clock = clock;
+    }
+
+    @Autowired(required = false)
+    public void bindConfigEventPublisher(ApplicationEventPublisher configEventPublisher) {
+        this.configEventPublisher = configEventPublisher;
     }
 
     public List<AlertRuleView> listRules(long userId) {
@@ -117,6 +125,7 @@ public class UserAlertRuleService {
             now
         );
         repository.insertRule(rule);
+        publishConfigChanged("rule_created");
         return toView(rule, resolved.live(), now);
     }
 
@@ -180,6 +189,7 @@ public class UserAlertRuleService {
         if (!repository.updateRuleForUser(updated)) {
             return Optional.empty();
         }
+        publishConfigChanged("rule_updated");
         return Optional.of(toView(updated, live, now));
     }
 
@@ -255,7 +265,18 @@ public class UserAlertRuleService {
     }
 
     public boolean deleteRule(long userId, UUID ruleId) {
-        return repository.deleteRuleForUser(ruleId, userId);
+        boolean deleted = repository.deleteRuleForUser(ruleId, userId);
+        if (deleted) {
+            publishConfigChanged("rule_deleted");
+        }
+        return deleted;
+    }
+
+    private void publishConfigChanged(String source) {
+        ApplicationEventPublisher publisher = configEventPublisher;
+        if (publisher != null) {
+            publisher.publishEvent(new AlertConfigChangedEvent(source));
+        }
     }
 
     public AlertInboxResponse getInbox(long userId) {

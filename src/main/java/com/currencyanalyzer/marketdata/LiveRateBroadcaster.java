@@ -4,50 +4,105 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 
 import java.io.IOException;
+import java.security.Principal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Pushes quote JSON to open live-rate sockets. Payloads contain only pair, rate,
  * change, and changePercent. Client text is never forwarded.
  */
 @Component
-public class LiveRateBroadcaster implements LiveRatePublisher {
+public class LiveRateBroadcaster implements LiveRatePublisher, UserAlertPush, DisposableBean {
 
     static final String ERROR_SUBSCRIPTION = "Invalid subscription";
     static final String ERROR_UNAVAILABLE = "Live rates unavailable";
 
     private static final Logger log = LoggerFactory.getLogger(LiveRateBroadcaster.class);
     private static final int DEFAULT_MAX_CLIENTS = 200;
+    private static final int DEFAULT_SEND_TIME_LIMIT_MS = 5_000;
+    private static final int DEFAULT_SEND_BUFFER_LIMIT_BYTES = 65_536;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final int maxClients;
+    private final Executor dispatchExecutor;
+    private final ExecutorService ownedExecutor;
+    private final int sendTimeLimitMs;
+    private final int sendBufferSizeLimit;
     private final ConcurrentHashMap<String, Client> clients = new ConcurrentHashMap<>();
     private final Object clientsLock = new Object();
     private final Object publishLock = new Object();
+    private final AtomicBoolean dispatchScheduled = new AtomicBoolean();
     private long lastGeneration = Long.MIN_VALUE;
-    private Map<String, LiveRate> lastSnapshot = Map.of();
+    private Map<String, LiveRate> latestSnapshot = Map.of();
+    private Map<String, LiveRate> lastBroadcastSnapshot = Map.of();
 
     @Autowired
     public LiveRateBroadcaster() {
-        this(DEFAULT_MAX_CLIENTS);
+        this(
+            DEFAULT_MAX_CLIENTS,
+            Executors.newSingleThreadExecutor(task -> {
+                Thread thread = new Thread(task, "live-rate-push");
+                thread.setDaemon(true);
+                return thread;
+            }),
+            true,
+            DEFAULT_SEND_TIME_LIMIT_MS,
+            DEFAULT_SEND_BUFFER_LIMIT_BYTES
+        );
     }
 
     LiveRateBroadcaster(int maxClients) {
+        this(maxClients, Runnable::run, false, 0, 0);
+    }
+
+    LiveRateBroadcaster(
+        int maxClients,
+        Executor dispatchExecutor,
+        int sendTimeLimitMs,
+        int sendBufferSizeLimit
+    ) {
+        this(maxClients, dispatchExecutor, false, sendTimeLimitMs, sendBufferSizeLimit);
+    }
+
+    private LiveRateBroadcaster(
+        int maxClients,
+        Executor dispatchExecutor,
+        boolean ownsExecutor,
+        int sendTimeLimitMs,
+        int sendBufferSizeLimit
+    ) {
         if (maxClients < 1) {
             throw new IllegalArgumentException("maxClients must be positive");
         }
         this.maxClients = maxClients;
+        this.dispatchExecutor = dispatchExecutor == null ? Runnable::run : dispatchExecutor;
+        this.ownedExecutor = ownsExecutor && dispatchExecutor instanceof ExecutorService exec ? exec : null;
+        this.sendTimeLimitMs = Math.max(0, sendTimeLimitMs);
+        this.sendBufferSizeLimit = Math.max(0, sendBufferSizeLimit);
+    }
+
+    @Override
+    public void destroy() {
+        if (ownedExecutor != null) {
+            ownedExecutor.shutdownNow();
+        }
     }
 
     boolean register(WebSocketSession session) {
@@ -58,9 +113,22 @@ public class LiveRateBroadcaster implements LiveRatePublisher {
             if (!clients.containsKey(session.getId()) && clients.size() >= maxClients) {
                 return false;
             }
-            clients.put(session.getId(), new Client(session));
+            WebSocketSession transport = wrapSession(session);
+            clients.put(session.getId(), new Client(session.getId(), transport, principalName(session)));
             return true;
         }
+    }
+
+    private WebSocketSession wrapSession(WebSocketSession session) {
+        if (sendTimeLimitMs <= 0 || sendBufferSizeLimit <= 0) {
+            return session;
+        }
+        return new ConcurrentWebSocketSessionDecorator(
+            session,
+            sendTimeLimitMs,
+            sendBufferSizeLimit,
+            ConcurrentWebSocketSessionDecorator.OverflowStrategy.TERMINATE
+        );
     }
 
     void unregister(WebSocketSession session) {
@@ -108,30 +176,61 @@ public class LiveRateBroadcaster implements LiveRatePublisher {
             return;
         }
         Map<String, LiveRate> next = Map.copyOf(snapshot);
-        RateUpdate update;
+        boolean shouldSchedule;
         synchronized (publishLock) {
             if (generation <= lastGeneration) {
                 return;
             }
-            Map<String, LiveRate> changed = changedRates(lastSnapshot, next);
-            List<String> removed = removedPairs(lastSnapshot, next);
             lastGeneration = generation;
-            lastSnapshot = next;
-            if (changed.isEmpty() && removed.isEmpty()) {
-                return;
-            }
-            update = new RateUpdate(changed, removed);
+            latestSnapshot = next;
+            shouldSchedule = dispatchScheduled.compareAndSet(false, true);
         }
-        for (Client client : List.copyOf(clients.values())) {
-            Selection selection = client.selection;
-            Map<String, LiveRate> rates = filterRates(update.changed(), selection);
-            List<String> removed = filterRemoved(update.removed(), selection);
-            if (rates.isEmpty() && removed.isEmpty()) {
-                continue;
+        if (shouldSchedule) {
+            scheduleBroadcast();
+        }
+    }
+
+    private void scheduleBroadcast() {
+        try {
+            dispatchExecutor.execute(this::drainBroadcast);
+        } catch (RuntimeException exception) {
+            dispatchScheduled.set(false);
+        }
+    }
+
+    private void drainBroadcast() {
+        RateUpdate update;
+        synchronized (publishLock) {
+            dispatchScheduled.set(false);
+            Map<String, LiveRate> next = latestSnapshot;
+            Map<String, LiveRate> changed = changedRates(lastBroadcastSnapshot, next);
+            List<String> removed = removedPairs(lastBroadcastSnapshot, next);
+            lastBroadcastSnapshot = next;
+            if (!changed.isEmpty() || !removed.isEmpty()) {
+                update = new RateUpdate(changed, removed);
+            } else {
+                update = null;
             }
-            if (!client.send(writeMessage("update", rates, removed))) {
-                clients.remove(client.session.getId(), client);
+        }
+        if (update != null) {
+            for (Client client : List.copyOf(clients.values())) {
+                Selection selection = client.selection;
+                Map<String, LiveRate> rates = filterRates(update.changed(), selection);
+                List<String> removed = filterRemoved(update.removed(), selection);
+                if (rates.isEmpty() && removed.isEmpty()) {
+                    continue;
+                }
+                if (!client.send(writeMessage("update", rates, removed))) {
+                    clients.remove(client.id, client);
+                }
             }
+        }
+        boolean morePending;
+        synchronized (publishLock) {
+            morePending = lastBroadcastSnapshot != latestSnapshot && dispatchScheduled.compareAndSet(false, true);
+        }
+        if (morePending) {
+            scheduleBroadcast();
         }
     }
 
@@ -176,6 +275,54 @@ public class LiveRateBroadcaster implements LiveRatePublisher {
             quotes.put(entry.getKey(), quote);
         }
         return quotes;
+    }
+
+    @Override
+    public void pushToUsername(String username, UserAlertNotice notice) {
+        if (username == null || username.isBlank() || "anonymousUser".equals(username) || notice == null) {
+            return;
+        }
+        String pair = LiveRateSubscriptions.normalizePair(notice.pair());
+        if (pair == null
+            || !Double.isFinite(notice.percentChange())
+            || !Double.isFinite(notice.oldRate())
+            || !Double.isFinite(notice.newRate())) {
+            return;
+        }
+        Map<String, Object> alert = new LinkedHashMap<>();
+        alert.put("id", notice.id());
+        alert.put("pair", pair);
+        alert.put("alertType", notice.alertType() == null ? "" : notice.alertType());
+        alert.put("percentChange", notice.percentChange());
+        alert.put("oldRate", notice.oldRate());
+        alert.put("newRate", notice.newRate());
+        alert.put("timestamp", notice.timestamp() == null ? "" : notice.timestamp());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("type", "alert");
+        payload.put("alert", alert);
+        String json;
+        try {
+            json = objectMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException exception) {
+            return;
+        }
+        List<Client> failed = new ArrayList<>();
+        for (Client client : clients.values()) {
+            if (username.equals(client.username) && !client.send(json)) {
+                failed.add(client);
+            }
+        }
+        for (Client client : failed) {
+            unregister(client.session);
+        }
+    }
+
+    private static String principalName(WebSocketSession session) {
+        Principal principal = session.getPrincipal();
+        if (principal == null || principal.getName() == null) {
+            return "";
+        }
+        return principal.getName();
     }
 
     private static Map<String, LiveRate> changedRates(Map<String, LiveRate> previous, Map<String, LiveRate> next) {
@@ -252,12 +399,16 @@ public class LiveRateBroadcaster implements LiveRatePublisher {
     }
 
     private static final class Client {
+        private final String id;
         private final WebSocketSession session;
+        private final String username;
         private final Object sendLock = new Object();
         private volatile Selection selection = Selection.all();
 
-        private Client(WebSocketSession session) {
+        private Client(String id, WebSocketSession session, String username) {
+            this.id = id;
             this.session = session;
+            this.username = username == null ? "" : username;
         }
 
         private boolean send(String json) {
@@ -271,8 +422,8 @@ public class LiveRateBroadcaster implements LiveRatePublisher {
                 try {
                     session.sendMessage(new TextMessage(json));
                     return true;
-                } catch (IOException | IllegalStateException exception) {
-                    log.debug("Dropping live-rate session {}", session.getId());
+                } catch (IOException | RuntimeException exception) {
+                    log.debug("Dropping live-rate session {}", id);
                     return false;
                 }
             }

@@ -8,9 +8,13 @@ import com.currencyanalyzer.alerts.UserAlertRuleRepository.UserAlertEntry;
 import com.currencyanalyzer.alerts.UserAlertRuleService.AlertRuleView;
 import com.currencyanalyzer.alerts.UserAlertRuleService.ProfileRequest;
 import com.currencyanalyzer.alerts.UserAlertRuleService.RuleRequest;
+import com.currencyanalyzer.auth.UserAccount;
+import com.currencyanalyzer.auth.UserRepository;
 import com.currencyanalyzer.marketdata.HistoricalPoint;
 import com.currencyanalyzer.marketdata.LiveRate;
 import com.currencyanalyzer.marketdata.MarketDataService;
+import com.currencyanalyzer.marketdata.UserAlertNotice;
+import com.currencyanalyzer.marketdata.UserAlertPush;
 import com.currencyanalyzer.pubsub.AlertEventPublisher;
 import com.currencyanalyzer.pubsub.AlertTriggeredEvent;
 import org.junit.jupiter.api.BeforeEach;
@@ -86,6 +90,11 @@ class UserAlertRulesEngineTests {
 
     @Test
     void evaluatesCrossingOnceRecurringPctAndMaRulesWithoutLegacySpam() {
+        UserRepository users = org.mockito.Mockito.mock(UserRepository.class);
+        UserAlertPush push = org.mockito.Mockito.mock(UserAlertPush.class);
+        when(users.findById(1L)).thenReturn(Optional.of(new UserAccount(1L, "alice", "hash", NOW)));
+        when(users.findById(2L)).thenReturn(Optional.of(new UserAccount(2L, "bob", "hash", NOW)));
+        evaluationService.bindUserAlertDelivery(users, push);
         when(monitoringService.isMonitoringActive()).thenReturn(true);
         when(monitoringService.getSettings()).thenReturn(Map.of("enable_alerts", true));
         when(userRuleRepository.countAllRules()).thenReturn(5L);
@@ -191,6 +200,16 @@ class UserAlertRulesEngineTests {
         verify(userRuleRepository).updateLastEvaluatedRate(noBaselineId, 3690.0, NOW);
         verify(userRuleRepository).updateLastEvaluatedRate(pctRecurringId, 27000.0, NOW);
         verify(monitoringService, never()).getEffectivePreferences();
+
+        ArgumentCaptor<String> names = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<UserAlertNotice> notices = ArgumentCaptor.forClass(UserAlertNotice.class);
+        verify(push, org.mockito.Mockito.times(3)).pushToUsername(names.capture(), notices.capture());
+        assertThat(names.getAllValues()).containsExactly("alice", "bob", "alice");
+        assertThat(notices.getAllValues()).extracting(UserAlertNotice::pair)
+            .containsExactly("GOLD/USD", "EUR/USD", "SILVER/USD");
+        assertThat(notices.getAllValues()).allSatisfy(notice ->
+            assertThat(notice.toString()).doesNotContain("@").doesNotContain("password")
+        );
     }
 
     @Test

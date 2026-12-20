@@ -20,6 +20,8 @@ spring:
 app:
   market:
     incremental-sync-enabled: false
+    yahoo-poll-enabled: false
+    tiingo-api-key: ""
   ai:
     deepseek:
       api-key: ""

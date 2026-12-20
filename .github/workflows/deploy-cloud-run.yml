@@ -108,6 +108,7 @@ jobs:
           secrets: |
             DATABASE_PASSWORD=currency-db-password:latest
             DEEPSEEK_API_KEY=currency-deepseek-api-key:latest
+            TIINGO_API_KEY=currency-tiingo-api-key:latest
           env_vars: |
             DATABASE_URL=jdbc:postgresql:///currency_analyzer?cloudSqlInstance=${{ env.CLOUD_SQL_CONNECTION_NAME }}&socketFactory=com.google.cloud.sql.postgres.SocketFactory
             DATABASE_USERNAME=currency
