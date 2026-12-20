@@ -12,6 +12,7 @@ on:
       - "src/test/java/com/currencyanalyzer/migration/PostgresMigrationAndRagIT.java"
       - "pom.xml"
       - ".github/workflows/postgres-it.yml"
+      - ".github/actions/install-maven-distribution/**"
   workflow_dispatch:
 
 permissions:
@@ -34,6 +35,11 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
+
+      # mvnw downloads apache-maven-*-bin.zip with one wget and no retry.
+      # Retry only that fetch before the Testcontainers integration tests.
+      - name: Install Maven distribution
+        uses: ./.github/actions/install-maven-distribution
 
       - name: Run PostgreSQL Testcontainers integration tests
         run: ./mvnw -B -ntp test-compile failsafe:integration-test failsafe:verify -Dit.test=PostgresMigrationAndRagIT

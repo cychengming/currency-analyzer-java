@@ -13,6 +13,7 @@ on:
       - "src/main/java/com/currencyanalyzer/quant/pipeline/**"
       - "pom.xml"
       - ".github/workflows/mutation-diff.yml"
+      - ".github/actions/install-maven-distribution/**"
   workflow_dispatch:
     inputs:
       target_classes:
@@ -46,6 +47,13 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
+
+      # mvnw downloads apache-maven-*-bin.zip with one wget and no retry.
+      # A transient failure talking to repo.maven.apache.org aborts PITest
+      # before compile (same fetch that failed nightly runs 50595053444 and
+      # 49334788114). Retry only that fetch.
+      - name: Install Maven distribution
+        uses: ./.github/actions/install-maven-distribution
 
       - name: Resolve changed critical classes
         id: targets
