@@ -259,6 +259,43 @@ class ArchitectureInvariantTests {
         );
     }
 
+    @Test
+    void mavenWorkflowsMustInstallDistributionThroughSharedRetryAction() throws IOException {
+        Path workflowRoot = Path.of(".github", "workflows");
+        assertTrue(Files.isDirectory(workflowRoot), "Expected GitHub workflow directory: " + workflowRoot);
+
+        Path sharedAction = Path.of(".github", "actions", "install-maven-distribution", "action.yml");
+        List<String> violations = new ArrayList<>();
+        try (Stream<Path> paths = Files.list(workflowRoot)) {
+            for (Path workflow : paths.filter(path -> {
+                String name = path.getFileName().toString();
+                return name.endsWith(".yml") || name.endsWith(".yaml");
+            }).toList()) {
+                String content = Files.readString(workflow, StandardCharsets.UTF_8);
+                if (!content.contains("./mvnw")) {
+                    continue;
+                }
+                if (!content.contains("uses: ./.github/actions/install-maven-distribution")) {
+                    violations.add(workflow + " runs ./mvnw without the shared Maven download retry action");
+                }
+            }
+        }
+
+        if (!Files.isRegularFile(sharedAction)) {
+            violations.add("Missing shared Maven download retry action: " + sharedAction);
+        } else {
+            String action = Files.readString(sharedAction, StandardCharsets.UTF_8);
+            if (!action.contains("Failed to fetch") || !action.contains("attempts=3") || !action.contains("delay_seconds=5")) {
+                violations.add(sharedAction + " must keep the CI retry: 3 attempts, 5s delay, retry only Failed to fetch");
+            }
+        }
+
+        assertTrue(
+            violations.isEmpty(),
+            () -> "Maven workflows must share one download-retry action instead of copying wget-without-retry: " + violations
+        );
+    }
+
     private static boolean isDirectSpringStereotype(JavaClass javaClass) {
         return javaClass.isAnnotatedWith(Component.class)
             || javaClass.isAnnotatedWith(Service.class)
