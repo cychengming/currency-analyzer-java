@@ -7,6 +7,8 @@ import com.currencyanalyzer.alerts.AlertEvaluationService;
 import com.currencyanalyzer.alerts.AlertEvaluationService.EvaluationSummary;
 import com.currencyanalyzer.alerts.AlertNotificationService;
 import com.currencyanalyzer.alerts.AlertNotificationService.DeliveryResult;
+import com.currencyanalyzer.quant.pipeline.IncrementalOhlcSyncService;
+import com.currencyanalyzer.quant.pipeline.IncrementalOhlcSyncService.OhlcSyncReport;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -19,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -30,16 +33,19 @@ public class PubSubPushController {
     private final AlertEvaluationService evaluationService;
     private final AlertNotificationService notificationService;
     private final ObjectProvider<RagDocumentService> ragDocumentServiceProvider;
+    private final IncrementalOhlcSyncService ohlcSyncService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public PubSubPushController(
         AlertEvaluationService evaluationService,
         AlertNotificationService notificationService,
-        ObjectProvider<RagDocumentService> ragDocumentServiceProvider
+        ObjectProvider<RagDocumentService> ragDocumentServiceProvider,
+        IncrementalOhlcSyncService ohlcSyncService
     ) {
         this.evaluationService = evaluationService;
         this.notificationService = notificationService;
         this.ragDocumentServiceProvider = ragDocumentServiceProvider;
+        this.ohlcSyncService = ohlcSyncService;
     }
 
     @PostMapping("/monitoring-tick")
@@ -50,6 +56,21 @@ public class PubSubPushController {
         log.info("Received Pub/Sub monitoring tick messageId={} subscription={}",
             messageId, envelope == null ? "none" : envelope.subscription());
         return evaluationService.evaluateTick();
+    }
+
+    @PostMapping("/ohlc-post-close-sync")
+    public PostCloseOhlcSyncSummary handleOhlcPostCloseSync(
+        @RequestBody(required = false) PubSubPushEnvelope envelope
+    ) {
+        String messageId = envelope != null && envelope.message() != null ? envelope.message().messageId() : "none";
+        log.info("Received Pub/Sub post-close OHLC sync messageId={} subscription={}",
+            messageId, envelope == null ? "none" : envelope.subscription());
+        if (!ohlcSyncService.isPostCloseSyncEnabled()) {
+            return new PostCloseOhlcSyncSummary("skipped", "incremental_sync_disabled", 0, 0, List.of());
+        }
+        List<OhlcSyncReport> reports = ohlcSyncService.runPostCloseSync();
+        int barsWritten = reports.stream().mapToInt(OhlcSyncReport::barsWritten).sum();
+        return new PostCloseOhlcSyncSummary("ok", null, reports.size(), barsWritten, reports);
     }
 
     @PostMapping("/alert-notify")
@@ -152,6 +173,15 @@ public class PubSubPushController {
 
     private static String trim(String value) {
         return value == null ? "" : value.trim();
+    }
+
+    public record PostCloseOhlcSyncSummary(
+        String status,
+        String reason,
+        int pairs,
+        int barsWritten,
+        List<OhlcSyncReport> reports
+    ) {
     }
 
     public record PubSubPushEnvelope(
