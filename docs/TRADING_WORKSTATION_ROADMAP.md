@@ -92,7 +92,7 @@ Every candidate must pass the 4-step workflow codified in [SKILL.md](file:///c:/
   - `pipeline_backtest_runs`: `(id, username, profile_id, start_date, end_date, config_json, summary_json, created_at)` for persisting Master Arena runs.
 - **Deterministic Policy-Rate Seed + Post-NY-Close Incremental OHLC Sync:**
   - Bundled `src/main/resources/marketdata/seed/policy-rates.csv` (`2007–2026` G10 + `XAU`/`XAG`) + `PolicyRateResolver` point-in-time step-function lookup.
-  - `AlignedMarketDataRepository` + `IncrementalOhlcSyncService` (`0 15 17 * * MON-FRI` in `America/New_York` + lazy read-through `ensureSyncedAndEmitAlignedBars`) using `MarketDataService.fetchHistoricalOhlc(...)`.
+  - `AlignedMarketDataRepository` + `IncrementalOhlcSyncService` (OIDC Pub/Sub push at `/internal/pubsub/ohlc-post-close-sync` + lazy read-through `ensureSyncedAndEmitAlignedBars`) using `MarketDataService.fetchHistoricalOhlc(...)`.
 - **Pure-Java 5-Stage Engine (`com.currencyanalyzer.quant.pipeline`):**
   - Immutable records (`InstrumentSpec`, `FxDailyBar`, `PortfolioState`, `TargetPosition`, `OrderDelta`, `FillReport`, `LedgerSnapshot`, `StageTrace`, `PipelineConfig`, `PipelineSummary`, `PipelineBacktestResult`, `MasterStrategyProfile`).
   - `SignalEngine`, `VolatilityTargetRiskSizer`, `RegimeRiskOverlay`, `ExecutionAndCarrySimulator`, `PortfolioLedger`, and `FxMasterPipelineRunner` powered by `ta4j-core` and `hipparchus-stat`.

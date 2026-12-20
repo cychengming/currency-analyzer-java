@@ -16,7 +16,7 @@
 
 ### Markets & Market Data (`V10`)
 - Added cached live spot quotes alongside PostgreSQL daily OHLC (`ohlc_history`) and central-bank policy-rate (`policy_rate_history`) tables with a bundled `2007–2026` G10 + metals seed (`policy-rates.csv`).
-- Implemented post-New-York-close (`5:00 PM America/New_York`, cron `0 15 17 * * MON-FRI`) incremental delta synchronization (`IncrementalOhlcSyncService`) with lazy read-through backfill (`MARKET_OHLC_BACKFILL_DAYS=3650`).
+- Implemented post-New-York-close incremental delta synchronization (`IncrementalOhlcSyncService`) triggered by OIDC Pub/Sub push (`/internal/pubsub/ohlc-post-close-sync`) with lazy read-through backfill (`MARKET_OHLC_BACKFILL_DAYS=3650`).
 - Shipped the interactive `Markets` workspace (`src/main/resources/static`) with pair search and financial charting.
 
 ### 5-Stage Quant Pipeline & Strategy Lab
@@ -32,7 +32,7 @@
 
 ### Alerts & GCP Pub/Sub (`V8`)
 - Implemented user-scoped alert rules (`cross_above`, `cross_below`, `pct_move`, `ma_crossover`), personal alert inbox, and top-bar unread bell popover.
-- Added OIDC-authenticated Pub/Sub push endpoints (`/internal/pubsub/monitoring-tick`, `/internal/pubsub/alert-notify`, `/internal/pubsub/gcs-rag-sync`) and Resend email / webhook delivery with cooldowns (`ALERT_COOLDOWN_SECONDS`).
+- Added OIDC-authenticated Pub/Sub push endpoints (`/internal/pubsub/monitoring-tick`, `/internal/pubsub/ohlc-post-close-sync`, `/internal/pubsub/alert-notify`, `/internal/pubsub/gcs-rag-sync`) and Resend email / webhook delivery with cooldowns (`ALERT_COOLDOWN_SECONDS`).
 
 ### Hybrid RAG Knowledge Base (`V5–V7`)
 - Implemented `.md`/`.txt` guide, 1-page strategy card, and scenario SOP storage backed by GCS (`STORAGE_PROVIDER=gcs`) or local disk (`STORAGE_PROVIDER=local`).

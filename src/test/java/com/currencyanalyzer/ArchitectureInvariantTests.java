@@ -7,6 +7,7 @@ import com.tngtech.archunit.core.importer.ImportOption;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.config.annotation.web.configurers.CsrfConfigurer;
 import org.springframework.stereotype.Component;
 import org.springframework.stereotype.Repository;
@@ -58,6 +59,24 @@ class ArchitectureInvariantTests {
         productionClasses = new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
             .importPackages(BASE_PACKAGE);
+    }
+
+    @Test
+    void postCloseOhlcSyncMustNotUseInProcessScheduledClock() {
+        List<String> scheduledMethods = new ArrayList<>();
+        for (JavaClass javaClass : productionClasses) {
+            Class<?> reflected = javaClass.reflect();
+            for (Method method : reflected.getDeclaredMethods()) {
+                if (method.isAnnotationPresent(Scheduled.class)) {
+                    scheduledMethods.add(reflected.getName() + "#" + method.getName());
+                }
+            }
+        }
+        assertTrue(
+            scheduledMethods.isEmpty(),
+            () -> "Cloud Run min-instances=0 and CPU throttling make in-process @Scheduled an unreliable production clock; "
+                + "trigger post-close OHLC sync from OIDC Pub/Sub push instead: " + scheduledMethods
+        );
     }
 
     @Test

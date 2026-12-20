@@ -153,6 +153,7 @@ No Flyway migration is needed — all columns already exist in [V1__baseline_sch
   - Also exposes `sendTestNotification()` wired to `POST /api/test-email` (admin-only in `AlertMonitoringController`) so the existing **Send Test Email** button in Settings works cleanly instead of returning `404`.
 - **[NEW] `src/main/java/com/currencyanalyzer/pubsub/PubSubPushController.java`**
   - `POST /internal/pubsub/monitoring-tick` → triggers `AlertEvaluationService.evaluateTick()`
+  - `POST /internal/pubsub/ohlc-post-close-sync` → triggers `IncrementalOhlcSyncService.runPostCloseSync()`
   - `POST /internal/pubsub/alert-notify` → decodes base64 `message.data` into `AlertTriggeredEvent` and invokes `AlertNotificationService.deliver(...)`
 - **[MODIFY] [dashboard.js](file:///c:/Users/cyche/Documents/ChatGPT/currency-analyzer-java/src/main/resources/static/dashboard.js)**
   - Fix `renderAlerts` so negative `percent_change` values format as `-2.15%` rather than `+-2.15%`, and format alert timestamps with explicit `'en-US'` locale per `AGENTS.md`.
@@ -253,6 +254,23 @@ gcloud scheduler jobs create pubsub currency-monitoring-tick \
   --schedule="*/15 * * * *" \
   --topic=monitoring-ticks \
   --message-body='{"source":"cloud-scheduler","type":"monitoring-tick"}' \
+  --project="$PROJECT_ID"
+
+# 7. Post-close OHLC sync (created outside this repository, same OIDC push pattern)
+gcloud pubsub topics create ohlc-post-close-sync --project="$PROJECT_ID"
+gcloud pubsub subscriptions create ohlc-post-close-sync-push \
+  --topic=ohlc-post-close-sync \
+  --push-endpoint="${SERVICE_URL}/internal/pubsub/ohlc-post-close-sync" \
+  --push-auth-service-account="$INVOKER_SA" \
+  --push-auth-token-audience="$SERVICE_URL" \
+  --ack-deadline=300 \
+  --project="$PROJECT_ID"
+gcloud scheduler jobs create pubsub currency-ohlc-post-close-sync \
+  --location="$REGION" \
+  --schedule="15 17 * * 1-5" \
+  --time-zone="America/New_York" \
+  --topic=ohlc-post-close-sync \
+  --message-body='{"source":"cloud-scheduler","type":"ohlc-post-close-sync"}' \
   --project="$PROJECT_ID"
 ```
 
