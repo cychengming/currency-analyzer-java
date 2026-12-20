@@ -7,6 +7,7 @@ import com.tngtech.archunit.core.importer.ImportOption;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.config.annotation.web.configurers.CsrfConfigurer;
 import org.springframework.stereotype.Component;
@@ -63,19 +64,34 @@ class ArchitectureInvariantTests {
 
     @Test
     void postCloseOhlcSyncMustNotUseInProcessScheduledClock() {
-        List<String> scheduledMethods = new ArrayList<>();
+        List<String> unexpectedScheduledMethods = new ArrayList<>();
+        boolean yahooPollScheduled = false;
         for (JavaClass javaClass : productionClasses) {
             Class<?> reflected = javaClass.reflect();
             for (Method method : reflected.getDeclaredMethods()) {
-                if (method.isAnnotationPresent(Scheduled.class)) {
-                    scheduledMethods.add(reflected.getName() + "#" + method.getName());
+                if (!method.isAnnotationPresent(Scheduled.class)) {
+                    continue;
                 }
+                String scheduledMethod = reflected.getName() + "#" + method.getName();
+                if ("com.currencyanalyzer.marketdata.YahooQuotePoller#poll".equals(scheduledMethod)) {
+                    yahooPollScheduled = true;
+                    continue;
+                }
+                unexpectedScheduledMethods.add(scheduledMethod);
             }
         }
         assertTrue(
-            scheduledMethods.isEmpty(),
+            unexpectedScheduledMethods.isEmpty(),
             () -> "Cloud Run min-instances=0 and CPU throttling make in-process @Scheduled an unreliable production clock; "
-                + "trigger post-close OHLC sync from OIDC Pub/Sub push instead: " + scheduledMethods
+                + "trigger post-close OHLC sync from OIDC Pub/Sub push instead: " + unexpectedScheduledMethods
+        );
+        assertTrue(
+            yahooPollScheduled,
+            "YahooQuotePoller#poll must stay @Scheduled so quotes refresh only while this process is awake"
+        );
+        assertTrue(
+            CurrencyAnalyzerApplication.class.isAnnotationPresent(EnableScheduling.class),
+            "YahooQuotePoller needs @EnableScheduling; without it the while-awake poll never starts"
         );
     }
 

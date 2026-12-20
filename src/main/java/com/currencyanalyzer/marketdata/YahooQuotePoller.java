@@ -8,7 +8,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * Refreshes quotes that Tiingo does not cover, and FX when the Tiingo socket is down.
- * This is the server-side clock. The dashboard does not poll for it.
+ * This clock runs only while the process is awake. The dashboard does not poll for it.
+ * Post-close OHLC sync stays on the OIDC Pub/Sub push path, not on this schedule.
  */
 @Component
 @ConditionalOnProperty(name = "app.market.yahoo-poll-enabled", havingValue = "true", matchIfMissing = true)
