@@ -27,6 +27,13 @@ jobs:
           java-version: "25"
           cache: maven
 
+      # mvnw downloads apache-maven-*-bin.zip with one wget and no retry.
+      # A transient failure talking to repo.maven.apache.org aborts the job
+      # before compile or tests (nightly runs 50595053444 and 49334788114).
+      # Retry only that fetch.
+      - name: Install Maven distribution
+        uses: ./.github/actions/install-maven-distribution
+
       - name: Run full Surefire + Failsafe PostgreSQL IT + JaCoCo
         run: ./mvnw -B -ntp clean verify
 
@@ -53,6 +60,13 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
+
+      # mvnw downloads apache-maven-*-bin.zip with one wget and no retry.
+      # A transient failure talking to repo.maven.apache.org aborts the job
+      # before compile or tests (nightly runs 50595053444 and 49334788114).
+      # Retry only that fetch.
+      - name: Install Maven distribution
+        uses: ./.github/actions/install-maven-distribution
 
       - name: Run PITest across critical packages (advisory nightly report)
         run: |
