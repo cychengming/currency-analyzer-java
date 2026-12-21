@@ -3026,6 +3026,54 @@ body.app-shell-body {
     color: var(--text-muted);
 }
 
+.mkt-price-val {
+    font-weight: 600;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    padding: 2px 6px;
+    border-radius: 6px;
+    display: inline-block;
+}
+
+.mkt-tick-up {
+    animation: mktFlashUp 0.85s ease-out;
+}
+
+.mkt-tick-down {
+    animation: mktFlashDown 0.85s ease-out;
+}
+
+@keyframes mktFlashUp {
+    0% { background: rgba(52, 211, 153, 0.32); color: #6ee7b7; }
+    100% { background: transparent; color: var(--text); }
+}
+
+@keyframes mktFlashDown {
+    0% { background: rgba(248, 113, 113, 0.32); color: #fca5a5; }
+    100% { background: transparent; color: var(--text); }
+}
+
+.mkt-change-cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    font-variant-numeric: tabular-nums;
+}
+
+.mkt-change-abs {
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.mkt-highlight-quote {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-variant-numeric: tabular-nums;
+}
+
 .mkt-badge {
     display: inline-flex;
     align-items: center;

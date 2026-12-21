@@ -266,7 +266,7 @@ function loadPages() {
     container.innerHTML = `
         <!-- Markets Page (Binance-style 2-Step Flow: Overview Table -> Pair Detail) -->
         <div id="overview" class="page active page-shell">
-            <!-- Step 1: Markets Directory Table (Clean: no raw spot price clutter) -->
+            <!-- Step 1: Markets Directory Table (Live WebSocket Price + 24h Change) -->
             <div id="marketsListView">
                 <div class="mkt-highlights">
                     <div class="mkt-highlight-card">
@@ -313,13 +313,14 @@ function loadPages() {
                                     <th style="width:36px;"></th>
                                     <th>Market</th>
                                     <th>Category</th>
-                                    <th>24h Move</th>
+                                    <th style="text-align:right;">Price</th>
+                                    <th style="text-align:right;">24h Change</th>
                                     <th>My Alerts</th>
                                     <th style="text-align:right;">Actions</th>
                                 </tr>
                             </thead>
                             <tbody id="marketsTableBody">
-                                <tr><td colspan="6" class="loading">Loading live markets...</td></tr>
+                                <tr><td colspan="7" class="loading">Loading live markets...</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -1568,14 +1569,13 @@ function paintSelectedPairQuote() {
             : quote.rate.toFixed(4);
     }
     if (chgEl) {
-        const sign = quote.change >= 0 ? '+' : '';
-        const changeText = typeof formatRate === 'function'
-            ? formatRate(quote.change, selectedPair)
-            : quote.change.toFixed(4);
+        const changeText = typeof formatSignedChange === 'function'
+            ? formatSignedChange(quote.change, selectedPair)
+            : (quote.change > 0 ? '+' : '') + quote.change.toFixed(4);
         const pctText = typeof formatPct === 'function'
             ? formatPct(quote.changePercent)
             : quote.changePercent.toFixed(2) + '%';
-        chgEl.textContent = sign + changeText + ' (' + pctText + ')';
+        chgEl.textContent = changeText + ' (' + pctText + ')';
         chgEl.className = 'mkt-stat-val ' + (quote.change >= 0 ? 'positive' : 'negative');
     }
 }
@@ -1602,7 +1602,17 @@ function applyLiveRateSocketMessage(raw) {
     const normalized = normalizeLiveRateQuotes(payload.rates);
     if (payload.type === 'snapshot') {
         liveRates = normalized;
+        window.liveRateTicks = {};
     } else if (payload.type === 'update') {
+        const ticks = {};
+        const now = Date.now();
+        for (const [pair, nextQuote] of Object.entries(normalized)) {
+            const prevQuote = liveRates[pair];
+            if (prevQuote && nextQuote.rate !== prevQuote.rate) {
+                ticks[pair] = { dir: nextQuote.rate > prevQuote.rate ? 'up' : 'down', at: now };
+            }
+        }
+        window.liveRateTicks = ticks;
         liveRates = quotesWithoutRemoved({ ...liveRates, ...normalized }, payload.removed);
     } else {
         return;
