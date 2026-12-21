@@ -1,13 +1,62 @@
-# currency-analyzer-java
+# Currency Analyzer (Java)
 
-Quant-assisted discretionary FX and metals trading workstation built with **Java 25**, **Spring Boot 4.1.2**, **Spring AI 2.0.2**, **ta4j-core 0.29.0**, **hipparchus-stat 4.0.3**, and **PostgreSQL** (`pgvector` + `pg_trgm`), targeting Google Cloud Run, Cloud SQL, Cloud Storage, and Pub/Sub while retaining legacy Flask PBKDF2 password compatibility and SQLite migration support.
+A full-stack, quant-assisted FX, metals, energy, and equity-index trading workstation built with **Java 25**, **Spring Boot 4.1.2**, **Spring AI 2.0.2**, **WebSockets**, **ta4j-core 0.29.0**, **hipparchus-stat 4.0.3**, and **PostgreSQL** (`pgvector` + `pg_trgm`). Designed for production deployment on **Google Cloud Run**, **Cloud SQL**, **Cloud Storage**, **Secret Manager**, and **Pub/Sub** while retaining backward compatibility with legacy Flask PBKDF2 password hashes and SQLite data imports.
+
+## Key Engineering Highlights
+
+- **Real-Time Market Data & Authenticated WebSockets:** Streams 8 major FX pairs from Tiingo's level-4 interbank WebSocket with automatic stale-frame / quote-silence fallback to Yahoo Finance, hourly previous-close baseline refresh, and non-blocking diff-only fan-out over an authenticated same-origin WebSocket (`/ws/live-rates`) with slow-client protection (`ConcurrentWebSocketSessionDecorator`).
+- **Low-Latency, Owner-Scoped User Alerts:** Coalesces multi-instrument quote updates by monotonic generation (`LiveQuoteAlertListener`), caches hot-path monitoring state with event-driven invalidation, persists alerts first, pushes real-time notifications only to the rule owner's open sockets, and delivers emails/webhooks via OIDC-authenticated GCP Pub/Sub.
+- **Anti-Leakage 5-Stage Quant Backtesting Engine:** Pure-Java portfolio simulator (`FxMasterPipelineRunner`) enforcing causal day `t+1` Open execution, Wednesday `3x` swap carry rollover, volatility-targeted sizing, drawdown/volatility regime overlays, and Spot vs. Carry vs. Friction P&L attribution.
+- **Local Multilingual Hybrid RAG + Tool-Augmented AskAI:** Runs quantized `paraphrase-multilingual-MiniLM-L12-v2` (384-d) ONNX embeddings in-process (pre-baked into the Docker image) with PostgreSQL `pgvector` HNSW + `pg_trgm` hybrid search, SSE-streaming LLM chat (DeepSeek / Gemini), 11 deterministic Java `@Tool`s, and per-user/global daily cost quotas.
+- **Fail-Closed Enterprise MCP Client Gateway:** Connects AskAI to external Model Context Protocol (MCP) servers (pre-wired for read-only CoinGecko MCP) behind explicit tool allowlists, write-tool blocking, DSML sanitization, semaphore bulkheads, and generation-guarded circuit breakers.
+- **Multi-Layered CI & AI-Era Verification:** Automated pipelines across Java CI + JaCoCo + SonarCloud Quality Gate, **ArchUnit** architecture/security invariants, **PITest** diff mutation testing (75% threshold), **Testcontainers** PostgreSQL `pgvector` parity integration tests, **CodeQL** (Java + JS), **Qodana**, PR test-integrity auditing, and nightly regression sweeps.
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    Browser["Browser Dashboard (HTML/JS)"]
+    WS["Authenticated WebSocket (/ws/live-rates)"]
+    API["REST & SSE Controllers (/api/**)"]
+    Tiingo["Tiingo FX Level-4 WebSocket (8 FX Pairs)"]
+    Yahoo["Yahoo Finance Poller (7 Non-FX + Fallback)"]
+    Book["LiveQuoteBook & MarketDataService"]
+    Broadcaster["LiveRateBroadcaster (Async + Slow-Client Guard)"]
+    Alerts["LiveQuoteAlertListener & AlertEvaluationService"]
+    Quant["5-Stage Quant Pipeline (ta4j / hipparchus)"]
+    AskAI["AskAI (Spring AI + 11 Tools + MCP Gateway)"]
+    RAG["Hybrid RAG (Local ONNX MiniLM + GCS)"]
+    PG[("Cloud SQL PostgreSQL (pgvector + pg_trgm)")]
+    PubSub["GCP Pub/Sub (OIDC Push & Email/Webhook)"]
+
+    Tiingo --> Book
+    Yahoo --> Book
+    Book --> Broadcaster --> WS --> Browser
+    Book --> Alerts
+    Alerts --> PG
+    Alerts --> Broadcaster
+    Alerts --> PubSub
+    Browser --> API
+    API --> Quant --> PG
+    API --> AskAI --> RAG --> PG
+```
 
 ## Implemented Workspaces & Capabilities
 
-### Markets & Market Data (`marketdata`, `V10`)
-- Cached live spot quotes and up to 10 years (`MARKET_OHLC_BACKFILL_DAYS=3650`) of daily OHLC history alongside central-bank policy rates in PostgreSQL (`ohlc_history`, `policy_rate_history`).
-- Post-New-York-close incremental delta synchronization (`IncrementalOhlcSyncService`) triggered by OIDC Pub/Sub push at `/internal/pubsub/ohlc-post-close-sync`, with lazy read-through backfill. Cloud Scheduler at 17:15 `America/New_York` on weekdays is created outside this repository.
-- Interactive `Markets` workspace in the static UI (`src/main/resources/static`) with pair search, financial candlestick/line charts, and quick jump into pair detail.
+### Real-Time Markets & Market Data (`marketdata`, `V10`)
+- **Hybrid live feed (`TiingoFxClient`, `YahooQuotePoller`, `LiveQuoteBook`):**
+  - Streams 8 FX pairs (`EUR/USD`, `GBP/USD`, `USD/JPY`, `USD/CHF`, `AUD/USD`, `USD/CAD`, `NZD/USD`, `USD/CNY`) over Tiingo's level-4 interbank WebSocket when `TIINGO_API_KEY` is configured, while polling 7 non-FX instruments (`GOLD/USD`, `SILVER/USD`, `COPPER/USD`, `WTI/USD`, `BRENT/USD`, `NDX/USD`, `SPX/USD`) from Yahoo Finance.
+  - Marks Tiingo active only after the first real quote arrives; detects silent sockets (`MARKET_TIINGO_STALE_TIMEOUT_MS`), failed subscribes, and auth errors (`401`/`403` without logging tokens) to fall back seamlessly to Yahoo Finance; refreshes Yahoo FX previous-close baselines hourly without overwriting streamed mids.
+- **Authenticated browser push (`/ws/live-rates`):**
+  - Enforces authenticated session cookies and same-origin handshake validation (`LiveRateWebSocketHandler`).
+  - Offloads broadcasts onto a bounded daemon executor (`LiveRateBroadcaster`), coalesces intermediate ticks during slow sends, wraps sessions in `ConcurrentWebSocketSessionDecorator` (5s send timeout / 64 KiB buffer limit), and emits diff-only `update` frames when rounded quotes change.
+  - Interactive `Markets` workspace displays live WebSocket spot prices with up/down tick flash animations, signed 24h price change + percentage move, pair search, financial candlestick/line charts, and quick jump into pair detail.
+- **10-year OHLC & policy-rate store:** Stores up to 10 years (`MARKET_OHLC_BACKFILL_DAYS=3650`) of daily OHLC history and central-bank policy rates in PostgreSQL (`ohlc_history`, `policy_rate_history`), with post-New-York-close incremental sync (`IncrementalOhlcSyncService`) triggered via OIDC Pub/Sub push at `/internal/pubsub/ohlc-post-close-sync` and lazy read-through backfill.
+
+### Event-Driven Alerts & GCP Pub/Sub Pipeline (`alerts`, `pubsub`, `V8`)
+- User-scoped alert rules (`cross_above`, `cross_below`, `pct_move`, `ma_crossover`), personal alert inbox, and top-bar unread bell popover.
+- **Coalesced hot-path evaluation (`LiveQuoteAlertListener`, `AlertEvaluationService`):** Accumulates all distinct changed pairs across the coalescing window (`MARKET_ALERT_EVAL_DELAY_MS=1000`), keeps only the highest-generation quote snapshot, caches monitoring/rule metadata for 5 seconds (`MARKET_ALERT_EVAL_CACHE_MS=5000`) with immediate event-driven invalidation on config/rule changes, and skips redundant `last_evaluated_rate` writes.
+- **Dual delivery:** Persists triggered alerts first, pushes sanitized `{type: "alert", alert: ...}` notices strictly to the rule owner's open `/ws/live-rates` sockets (`UserAlertPush`), and publishes email/webhook notifications through OIDC-authenticated GCP Pub/Sub endpoints (`/internal/pubsub/monitoring-tick`, `/internal/pubsub/ohlc-post-close-sync`, `/internal/pubsub/alert-notify`, `/internal/pubsub/gcs-rag-sync`) with delivery cooldowns (`ALERT_COOLDOWN_SECONDS`).
 
 ### 5-Stage Quant Pipeline & Strategy Lab (`quant.pipeline`)
 - Pure-Java, anti-leakage portfolio backtesting engine (`FxMasterPipelineRunner`):
@@ -22,16 +71,12 @@ Quant-assisted discretionary FX and metals trading workstation built with **Java
 - Owner-scoped paper-trade journal (`/api/trade/**`), live daily risk-budget summary (`/api/trade/summary`), and per-user daily risk limit preferences (`GET/PUT /api/trade/settings`).
 - Enforces read-only protection for `VIEWER` accounts.
 
-### Alerts & GCP Pub/Sub Pipeline (`alerts`, `pubsub`, `V8`)
-- User-scoped alert rules (`cross_above`, `cross_below`, `pct_move`, `ma_crossover`), personal alert inbox, and top-bar unread bell popover.
-- OIDC-authenticated GCP Pub/Sub push endpoints (`/internal/pubsub/monitoring-tick`, `/internal/pubsub/ohlc-post-close-sync`, `/internal/pubsub/alert-notify`, `/internal/pubsub/gcs-rag-sync`) with delivery cooldowns (`ALERT_COOLDOWN_SECONDS`) via Resend email or webhook.
-
 ### Hybrid RAG Knowledge Base (`ai.rag`, `storage`, `V5–V7`)
-- Curated `.md` and `.txt` guides, 1-page vetted strategy cards, and scenario SOPs stored in Google Cloud Storage (`STORAGE_PROVIDER=gcs`) or local disk (`STORAGE_PROVIDER=local`).
-- Indexed into PostgreSQL (`rag_documents`, `rag_chunks`) using local quantized multilingual ONNX embeddings (`paraphrase-multilingual-MiniLM-L12-v2`, 384-d via `spring-ai-transformers`) with hybrid `pgvector` HNSW + `pg_trgm` retrieval, startup sync (`RAG_SYNC_ON_STARTUP`), Pub/Sub sync, and the admin `Knowledge` workspace.
+- Curated `.md` and `.txt` guides, 1-page vetted strategy cards, and scenario SOPs stored in Google Cloud Storage (`STORAGE_PROVIDER=gcs`, strict prefix-boundary confinement) or local disk (`STORAGE_PROVIDER=local`).
+- Indexed into PostgreSQL (`rag_documents`, `rag_chunks`) using local quantized multilingual ONNX embeddings (`paraphrase-multilingual-MiniLM-L12-v2`, 384-d via `spring-ai-transformers`) on a bounded platform thread pool with CJK-aware token chunking, monotonic generation + optimistic SQL guards against async write/delete races, hybrid `pgvector` HNSW + `pg_trgm` retrieval, startup sync (`RAG_SYNC_ON_STARTUP`), Pub/Sub sync, and the admin `Knowledge` workspace.
 
 ### AI Assistant — AskAI (`ai.chat`, `ai.springai`, `ai.tools`, `V2`, `V4`)
-- DeepSeek streaming SSE chat via Spring AI (`AI_ASSISTANT_ENABLED`), persisted owner-scoped conversations, reasoning & tool-activity timelines, DSML sanitization (`DsmlToolCallSanitizer`), `RetrievalIntentGate`, and per-user/global daily request, token, and USD cost limits.
+- DeepSeek (`deepseek-flash` / `deepseek-v4-pro`) and Gemini streaming SSE chat via Spring AI (`AI_ASSISTANT_ENABLED`), explicit temperatures (`AI_TEMPERATURE=0.2`, `AI_QUOTE_TEMPERATURE=0.0`), persisted owner-scoped conversations, reasoning & tool-activity timelines, DSML sanitization (`DsmlToolCallSanitizer`), `RetrievalIntentGate`, and per-user/global daily request, token, and USD cost limits.
 - Exposes 11 built-in deterministic Java `@Tool`s (`SpringAiMarketTools` / `AssistantTools`):
   `get_live_rates`, `get_historical_series`, `compare_pairs`, `analyze_pair_technicals`, `calculate_position_size`, `get_settings`, `search_notes`, `list_my_alert_rules`, `get_my_alert_inbox`, `create_alert_rule`, `update_alert_rule_status`.
 
@@ -72,18 +117,29 @@ app:
 - **Admin inspection:** `ROLE_ADMIN` endpoints `GET /api/ai/mcp/servers` and `POST /api/ai/mcp/servers/refresh`.
 
 ### Auth, RBAC & Security (`auth`, `config`, `V9`)
-- Persistent database-backed sessions, CSRF protection (`X-XSRF-TOKEN`), and login attempt rate limiting (`LoginAttemptLimiter`).
+- Persistent database-backed sessions (`CA_SESSION`), scoped CSRF protection (`X-XSRF-TOKEN`), same-origin WebSocket handshake enforcement, and login attempt rate limiting (`LoginAttemptLimiter`).
 - `ADMIN`, `MEMBER`, and `VIEWER` roles, invite-code gated registration (`AUTH_REGISTRATION_ENABLED`), `RAG_ADMIN_USERS` allowlist, and automatic Flask PBKDF2 password verification and upgrade-on-login.
+
+## Quality, Security & Automated Verification
+
+| Gate / Workflow | What It Verifies |
+|---|---|
+| **Java CI + SonarCloud (`.github/workflows/ci.yml`)** | Full Maven `verify` on Java 25, JaCoCo XML coverage upload, and SonarQube Cloud Quality Gate (`>= 80%` new-code coverage). |
+| **Executable Invariants (`ArchitectureInvariantTests`)** | ArchUnit rules enforcing bounded thread pools for ONNX/RAG, scoped CSRF, DI uniqueness, Flyway H2/PostgreSQL migration separation, and UI locale hygiene. |
+| **PostgreSQL Parity IT (`.github/workflows/postgres-it.yml`)** | Testcontainers `pgvector/pgvector:pg16` integration tests validating all Flyway migrations (`V1`–`V11`), `pgvector` HNSW + `pg_trgm` queries, and concurrency barriers. |
+| **Diff Mutation Testing (`.github/workflows/mutation-diff.yml`)** | PITest mutation analysis on PR diffs (`75%` threshold) targeting `auth`, `trade`, `storage`, `alerts`, and `quant.pipeline`. |
+| **Static & Security Analysis** | GitHub **CodeQL** (Java + JavaScript, `codeql.yml`), JetBrains **Qodana** (`qodana_code_quality.yml`), **AI Code Review** (`ai-code-review.yml`), and **PR Test Integrity Audit** (`test-integrity-check.yml`) guarding against silent assertion weakening. |
+| **Nightly Regression (`.github/workflows/nightly-regression.yml`)** | Scheduled regression sweeps covering Quant golden/causal look-ahead checks and EN/CJK RAG evaluations. |
 
 ## Architecture & Package Map
 
 | Layer | Details |
 |---|---|
-| **Runtime & Framework** | Java 25 (`maven-enforcer-plugin`), Spring Boot 4.1.2, Spring AI 2.0.2 |
+| **Runtime & Framework** | Java 25 (`maven-enforcer-plugin`), Spring Boot 4.1.2 (WebMVC + WebSocket + Security + JDBC + Actuator), Spring AI 2.0.2 |
 | **Quant & Analytics** | `ta4j-core` 0.29.0, `hipparchus-stat` 4.0.3, Jackson 2.18.4, Caffeine |
 | **Database & Migrations** | Portable Flyway migrations in `src/main/resources/db/migration/` (`V1`–`V5`, `V8`–`V11`); PostgreSQL-only `pgvector` / `pg_trgm` migrations in `src/main/resources/db/postgresql-migration/` (`V6`–`V7`) |
 | **Java Packages (`com.currencyanalyzer`)** | `ai` (`chat`, `knowledge`, `mcp.client`, `provider`, `rag`, `springai`, `tools`), `alerts`, `auth`, `config`, `marketdata`, `migration`, `pubsub`, `quant.pipeline`, `storage`, `trade`, `web` |
-| **Frontend** | Static HTML/CSS/JS workspace shell in `src/main/resources/static` |
+| **Frontend** | Static HTML/CSS/JS workspace shell in `src/main/resources/static` (WebSocket live-rate updates, Chart.js candlestick/line views, zero build-tool overhead) |
 
 ## Build and Test
 
@@ -98,9 +154,9 @@ $env:JAVA_HOME = 'C:\Program Files\Java\jdk-25'
 ./mvnw verify
 ```
 
-- Tests run against an in-memory **H2** database in PostgreSQL compatibility mode (`src/main/resources/db/postgresql-migration` is excluded during H2 tests).
+- Unit and WebMvc tests run against an in-memory **H2** database in PostgreSQL compatibility mode (`src/main/resources/db/postgresql-migration` is excluded during H2 tests).
+- `PostgresMigrationAndRagIT` runs automatically when Docker is available (and in CI via `.github/workflows/postgres-it.yml`).
 - `verify` writes JaCoCo coverage reports to `target/site/jacoco/jacoco.xml`.
-- GitHub Actions runs Java CI (`verify` + SonarQube Cloud) via `.github/workflows/ci.yml` and Qodana analysis via `.github/workflows/qodana_code_quality.yml`.
 
 ## Run Locally with Docker Compose
 
@@ -121,21 +177,23 @@ All configuration lives in `src/main/resources/application.yml`:
 
 | Category | Key Environment Variables | Default (Local) |
 |---|---|---|
-| **AskAI & DeepSeek** | `AI_ASSISTANT_ENABLED`, `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL`, `AI_DAILY_REQUEST_LIMIT`, `AI_DAILY_TOKEN_LIMIT`, `AI_DAILY_GLOBAL_COST_LIMIT_USD` | `false`, empty, `deepseek-flash`, `0` (unlimited locally) |
-| **AskAI models** | `DEEPSEEK_FLASH_MODEL`, `DEEPSEEK_PRO_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL` | Flash follows `DEEPSEEK_MODEL` (`deepseek-flash`), `deepseek-v4-pro`, empty, `gemini-2.5-flash`. The chat picker stores the choice on each conversation. |
+| **Live Market & Tiingo** | `TIINGO_API_KEY`, `MARKET_TIINGO_STALE_TIMEOUT_MS`, `MARKET_YAHOO_POLL_ENABLED`, `MARKET_YAHOO_POLL_MS`, `MARKET_FX_BASELINE_REFRESH_MS`, `MARKET_PAIRS` | Empty (Yahoo fallback), `120000`, `true`, `60000`, `3600000`, 15 default pairs |
+| **Alert Hot Path** | `MARKET_ALERT_EVAL_DELAY_MS`, `MARKET_ALERT_EVAL_CACHE_MS`, `ALERT_COOLDOWN_SECONDS` | `1000`, `5000`, `3600` |
+| **Market OHLC Sync** | `MARKET_OHLC_BACKFILL_DAYS`, `MARKET_INCREMENTAL_SYNC_ENABLED` | `3650`, `true` |
+| **AskAI & Models** | `AI_ASSISTANT_ENABLED`, `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL`, `DEEPSEEK_FLASH_MODEL`, `DEEPSEEK_PRO_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `AI_TEMPERATURE`, `AI_QUOTE_TEMPERATURE`, `AI_DAILY_REQUEST_LIMIT`, `AI_DAILY_TOKEN_LIMIT`, `AI_DAILY_GLOBAL_COST_LIMIT_USD` | `false`, empty, `deepseek-flash`, `deepseek-v4-pro`, `gemini-2.5-flash`, `0.2`, `0.0`, `0` (unlimited locally) |
 | **RAG & Storage** | `RAG_ENABLED`, `STORAGE_PROVIDER`, `GCP_STORAGE_BUCKET`, `GCP_STORAGE_PREFIX`, `RAG_SYNC_ON_STARTUP`, `RAG_ADMIN_USERS`, `AI_KNOWLEDGE_RETRIEVAL` | `true`, `gcs`, `currency-analyze`, `knowledge`, `true`, empty, `vector` |
 | **Embeddings Cache** | `AI_EMBEDDING_MODEL_URI`, `AI_EMBEDDING_TOKENIZER_URI`, `AI_EMBEDDING_CACHE` | HuggingFace MiniLM quantized ONNX -> `~/.cache/currency-analyzer/embeddings` |
 | **MCP Client** | `MCP_CLIENT_ENABLED`, `MCP_CLIENT_INITIALIZED`, `APP_MCP_CLIENT_ENABLED`, `APP_MCP_COINGECKO_ENABLED` | `false`, `false`, `false`, `false` |
-| **Market Sync** | `MARKET_OHLC_BACKFILL_DAYS`, `MARKET_INCREMENTAL_SYNC_ENABLED` | `3650`, `true` |
-| **Pub/Sub & Alerts** | `PUBSUB_ENABLED`, `PUBSUB_PUSH_AUDIENCE`, `PUBSUB_PUSH_SERVICE_ACCOUNT`, `PUBSUB_ALERTS_TOPIC`, `RESEND_API_KEY`, `ALERT_WEBHOOK_URL` | `false`, empty |
+| **Pub/Sub & Delivery** | `PUBSUB_ENABLED`, `PUBSUB_PUSH_AUDIENCE`, `PUBSUB_PUSH_SERVICE_ACCOUNT`, `PUBSUB_ALERTS_TOPIC`, `RESEND_API_KEY`, `ALERT_WEBHOOK_URL` | `false`, empty |
 | **Auth** | `AUTH_REGISTRATION_ENABLED`, `SESSION_COOKIE_SECURE` | `true`, `false` |
 
 If the first MiniLM ONNX model download is unavailable offline, AskAI falls back to keyword search (`AI_KNOWLEDGE_RETRIEVAL=keyword` skips the download altogether).
 
-## Cloud Run Deployment & SonarQube Cloud
+## Cloud Run Production Deployment
 
-- **Cloud Run (`.github/workflows/deploy-cloud-run.yml`):** Builds the Docker image (`Dockerfile`) with the quantized MiniLM ONNX model pre-baked into `/app/models/embeddings`, deploys `currency-analyzer-java` to Cloud Run (`2 vCPU / 2 GiB`, `--min-instances=0`, `--max-instances=1`), connects via Cloud SQL PostgreSQL Socket Factory, injects `DATABASE_PASSWORD` and `DEEPSEEK_API_KEY` from Secret Manager, enables AskAI quotas (`100` req/day, `200000` tokens/day, `$5.00` global daily cap) and CoinGecko MCP (`vars.MCP_CLIENT_ENABLED`, `vars.APP_MCP_CLIENT_ENABLED`, `vars.APP_MCP_COINGECKO_ENABLED`), and polls `/actuator/health/readiness`.
-- **SonarQube Cloud:** Set the repository secret `SONAR_TOKEN` for project `cychengming_currency-analyzer-java` (`org: cychengming`) and keep SonarCloud **Automatic Analysis** off so `.github/workflows/ci.yml` uploads JaCoCo coverage and waits for the quality gate.
+- **Cloud Run (`.github/workflows/deploy-cloud-run.yml`):** Builds the Docker image (`Dockerfile`) with the quantized MiniLM ONNX model pre-baked into `/app/models/embeddings`, deploys `currency-analyzer-java` to Cloud Run (`2 vCPU / 2 GiB`, `--timeout=3600`, `--min-instances=0`, `--max-instances=1`, `--cpu-throttling`), connects via Cloud SQL PostgreSQL Socket Factory, mounts `DATABASE_PASSWORD`, `DEEPSEEK_API_KEY`, and `TIINGO_API_KEY` from GCP Secret Manager, enables AskAI quotas (`100` req/day, `200000` tokens/day, `$5.00` global daily cap) and CoinGecko MCP kill switches, and verifies `/actuator/health/readiness`.
+- **Single-instance note:** Live quote events (`LiveQuotesUpdated`) and per-user WebSocket alert fan-out are delivered in-process (`--max-instances=1`). Scaling horizontally beyond 1 instance requires routing `LiveQuotesUpdated` and `UserAlertPush` through a cross-instance broker (e.g., Redis Pub/Sub).
+- **SonarQube Cloud:** Configure the repository secret `SONAR_TOKEN` for project `cychengming_currency-analyzer-java` (`org: cychengming`) and keep SonarCloud **Automatic Analysis** off so `.github/workflows/ci.yml` uploads JaCoCo coverage and waits for the quality gate.
 
 ## Import Legacy SQLite Data
 
@@ -153,6 +211,7 @@ The importer opens SQLite read-only, copies application tables in one transactio
 ## Documentation
 
 - [System architecture summary & decision log (ADR)](docs/SYSTEM_ARCHITECTURE_AND_DECISIONS.md)
+- [AI-era regression testing strategy](docs/AI_ERA_REGRESSION_TESTING_STRATEGY.md)
 - [5-Stage trading workstation roadmap](docs/TRADING_WORKSTATION_ROADMAP.md)
 - [AI chat & RAG architecture review](docs/AI_RAG_ARCHITECTURE_REVIEW.md)
 - [AI assistant design and estimate](docs/AI_ASSISTANT_MODULE.md)
