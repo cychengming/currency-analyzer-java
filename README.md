@@ -15,13 +15,13 @@ A full-stack, quant-assisted FX, metals, energy, and equity-index trading workst
 
 ```mermaid
 flowchart TB
-    subgraph Entry["Client & Market Data Feeds"]
+    subgraph Entry["Client and Market Data Feeds"]
         Browser["Browser Dashboard"]
-        Feeds["Tiingo FX Stream & Yahoo Finance"]
+        Feeds["Tiingo FX Stream + Yahoo Finance"]
     end
 
     subgraph CloudRun["Google Cloud Run — Spring Boot 4 (Java 25)"]
-        Market["Market Data & Quote Book"]
+        Market["Market Data + Quote Book"]
         WS["WebSocket Hub (/ws/live-rates)"]
         Alerts["Coalesced Alert Engine"]
         Quant["5-Stage Quant Backtester"]
@@ -29,17 +29,17 @@ flowchart TB
         RAG["Hybrid RAG (ONNX MiniLM)"]
     end
 
-    subgraph Infra["Data, AI & GCP Services"]
+    subgraph Infra["Data, AI, and GCP Services"]
         PG[("Cloud SQL PostgreSQL (pgvector + pg_trgm)")]
-        PubSub["GCP Pub/Sub (Email & Sync)"]
+        PubSub["GCP Pub/Sub (Email / Sync)"]
         GCS["Cloud Storage (Knowledge Docs)"]
-        LLM["DeepSeek / Gemini & CoinGecko MCP"]
+        LLM["DeepSeek · Gemini · CoinGecko MCP"]
     end
 
     Browser <-->|"WSS / REST"| WS
     Browser <-->|"REST"| Quant
     Browser <-->|"REST / SSE"| AskAI
-    Feeds -->|"FX Ticks & Poll"| Market
+    Feeds -->|"FX Ticks / Poll"| Market
 
     Market -->|"Diff Updates"| WS
     Market -->|"Quote Events"| Alerts
@@ -48,10 +48,10 @@ flowchart TB
 
     Alerts -->|"Save Alerts"| PG
     Alerts -->|"Email / Webhook"| PubSub
-    Quant <-->|"OHLC & Rates"| PG
+    Quant <-->|"OHLC / Rates"| PG
     RAG <-->|"HNSW + Trgm"| PG
     RAG <-->|"Sync Docs"| GCS
-    AskAI <-->|"LLM & MCP"| LLM
+    AskAI <-->|"LLM / MCP"| LLM
 
     style Entry fill:none,stroke:#64748b,stroke-dasharray: 5 5
     style CloudRun fill:none,stroke:#64748b,stroke-dasharray: 5 5
