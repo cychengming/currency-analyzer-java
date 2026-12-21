@@ -96,12 +96,14 @@ jobs:
           # and triggered Cloud Run OOMKills mid-response. 2 vCPU / 2 GiB provides
           # ~900 MiB native headroom and eliminates single-core GC/ONNX latency.
           # --cpu-throttling enables request-based billing (CPU allocated only during requests/startup).
+          # --timeout=3600 (Cloud Run max) keeps /ws/live-rates WebSockets open up to 1 hour per session;
+          # normal REST/AI endpoints enforce their own shorter app-level timeouts.
           flags: >-
             --service-account=currency-analyzer-run@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com
             --add-cloudsql-instances=${{ env.CLOUD_SQL_CONNECTION_NAME }}
             --cpu=2
             --memory=2Gi
-            --timeout=300
+            --timeout=3600
             --min-instances=0
             --max-instances=1
             --cpu-throttling
