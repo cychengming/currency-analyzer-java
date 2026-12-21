@@ -66,6 +66,14 @@ function formatPct(value) {
     return `${num >= 0 ? '+' : ''}${num.toFixed(2)}%`;
 }
 
+function formatSignedChange(value, pair) {
+    const raw = Number(value);
+    if (!Number.isFinite(raw)) return '—';
+    const num = Math.abs(raw) < 1e-12 ? 0 : raw;
+    const sign = num > 0 ? '+' : '';
+    return sign + formatRate(num, pair);
+}
+
 function formatConditionSummary(rule) {
     if (rule.condition_type === 'cross_above') {
         return `Crosses Above ${formatRate(rule.target_value, rule.pair)}`;
@@ -410,12 +418,12 @@ function renderGlobalSearchResults(rawQuery) {
     box.innerHTML = pairs.map(pair => {
         const meta = pairMeta(pair);
         const quote = (window.liveRates || {})[pair];
-        const chgHtml = quote
-            ? `<span class="${quote.changePercent >= 0 ? 'positive' : 'negative'}">${formatPct(quote.changePercent)}</span>`
+        const quoteHtml = quote
+            ? `<span class="mkt-highlight-quote"><span class="mkt-price-val">${escapeHtml(formatRate(quote.rate, pair))}</span> <span class="${quote.changePercent >= 0 ? 'positive' : 'negative'}">${formatPct(quote.changePercent)}</span></span>`
             : '';
         return `<button type="button" class="app-search-item" data-search-pair="${escapeHtml(pair)}">
             <span><strong>${escapeHtml(pair)}</strong> <span class="muted-copy">${escapeHtml(meta.name)} · ${escapeHtml(meta.cat)}</span></span>
-            ${chgHtml}
+            ${quoteHtml}
         </button>`;
     }).join('');
     box.hidden = false;
@@ -454,10 +462,14 @@ function renderMarketHighlights() {
         moversEl.innerHTML = topMovers.length === 0
             ? '<div class="muted-copy">Waiting for live rates...</div>'
             : topMovers.map(pair => {
-                const pct = rates[pair].changePercent;
+                const quote = rates[pair];
+                const pct = quote.changePercent;
                 return `<button type="button" class="mkt-highlight-row" onclick="openMarketDetail('${escapeHtml(pair)}')">
                     <span><strong>${escapeHtml(pair)}</strong> <span class="muted-copy">${escapeHtml(pairMeta(pair).name)}</span></span>
-                    <span class="${pct >= 0 ? 'positive' : 'negative'}">${formatPct(pct)}</span>
+                    <span class="mkt-highlight-quote">
+                        <span class="mkt-price-val">${escapeHtml(formatRate(quote.rate, pair))}</span>
+                        <span class="${pct >= 0 ? 'positive' : 'negative'}">${formatPct(pct)}</span>
+                    </span>
                 </button>`;
             }).join('');
     }
@@ -472,10 +484,12 @@ function renderMarketHighlights() {
             ? '<div class="muted-copy">Click ☆ on any market below to pin favorites.</div>'
             : favs.map(pair => {
                 const quote = rates[pair];
-                const pctHtml = quote ? `<span class="${quote.changePercent >= 0 ? 'positive' : 'negative'}">${formatPct(quote.changePercent)}</span>` : '';
+                const quoteHtml = quote
+                    ? `<span class="mkt-highlight-quote"><span class="mkt-price-val">${escapeHtml(formatRate(quote.rate, pair))}</span> <span class="${quote.changePercent >= 0 ? 'positive' : 'negative'}">${formatPct(quote.changePercent)}</span></span>`
+                    : '';
                 return `<button type="button" class="mkt-highlight-row" onclick="openMarketDetail('${escapeHtml(pair)}')">
                     <span>★ <strong>${escapeHtml(pair)}</strong> <span class="muted-copy">${escapeHtml(pairMeta(pair).cat)}</span></span>
-                    ${pctHtml}
+                    ${quoteHtml}
                 </button>`;
             }).join('');
     }
@@ -508,17 +522,29 @@ function renderMarketsTable() {
     });
 
     if (pairs.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" class="loading">No markets match this filter.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="loading">No markets match this filter.</td></tr>';
         return;
     }
 
+    const ticks = window.liveRateTicks || {};
+    const now = Date.now();
     tbody.innerHTML = pairs.map(pair => {
         const meta = pairMeta(pair);
         const quote = rates[pair];
         const isFav = alertsV2State.favorites.has(pair);
         const armedCount = alertsV2State.rules.filter(r => r.pair === pair && r.status === 'ARMED').length;
-        const moveBadge = quote
-            ? `<span class="mkt-badge ${quote.changePercent >= 0 ? 'mkt-badge-up' : 'mkt-badge-down'}">${formatPct(quote.changePercent)}</span>`
+        const tick = ticks[pair];
+        const tickClass = tick && (now - tick.at) < 900
+            ? (tick.dir === 'up' ? ' mkt-tick-up' : ' mkt-tick-down')
+            : '';
+        const priceHtml = quote
+            ? `<span class="mkt-price-val${tickClass}">${escapeHtml(formatRate(quote.rate, pair))}</span>`
+            : '<span class="muted-copy">—</span>';
+        const changeHtml = quote
+            ? `<div class="mkt-change-cell">
+                <span class="mkt-change-abs ${quote.change >= 0 ? 'positive' : 'negative'}">${escapeHtml(formatSignedChange(quote.change, pair))}</span>
+                <span class="mkt-badge ${quote.changePercent >= 0 ? 'mkt-badge-up' : 'mkt-badge-down'}">${formatPct(quote.changePercent)}</span>
+               </div>`
             : '<span class="mkt-badge mkt-badge-muted">—</span>';
         const alertBadge = armedCount > 0
             ? `<span class="mkt-badge mkt-badge-primary">${armedCount} armed</span>`
@@ -533,7 +559,8 @@ function renderMarketsTable() {
                 <div class="mkt-pair-sub">${escapeHtml(meta.name)}</div>
             </td>
             <td><span class="mkt-badge mkt-badge-muted">${escapeHtml(meta.cat)}</span></td>
-            <td>${moveBadge}</td>
+            <td style="text-align:right;">${priceHtml}</td>
+            <td style="text-align:right;">${changeHtml}</td>
             <td>${alertBadge}</td>
             <td style="text-align:right;">
                 <div class="mkt-row-actions">
