@@ -14,32 +14,61 @@ A full-stack, quant-assisted FX, metals, energy, and equity-index trading workst
 ## System Architecture
 
 ```mermaid
-flowchart LR
-    Browser["Browser Dashboard (HTML/JS)"]
-    WS["Authenticated WebSocket (/ws/live-rates)"]
-    API["REST & SSE Controllers (/api/**)"]
-    Tiingo["Tiingo FX Level-4 WebSocket (8 FX Pairs)"]
-    Yahoo["Yahoo Finance Poller (7 Non-FX + Fallback)"]
-    Book["LiveQuoteBook & MarketDataService"]
-    Broadcaster["LiveRateBroadcaster (Async + Slow-Client Guard)"]
-    Alerts["LiveQuoteAlertListener & AlertEvaluationService"]
-    Quant["5-Stage Quant Pipeline (ta4j / hipparchus)"]
-    AskAI["AskAI (Spring AI + 11 Tools + MCP Gateway)"]
-    RAG["Hybrid RAG (Local ONNX MiniLM + GCS)"]
-    PG[("Cloud SQL PostgreSQL (pgvector + pg_trgm)")]
-    PubSub["GCP Pub/Sub (OIDC Push & Email/Webhook)"]
+flowchart TB
+    subgraph Client["Client"]
+        Browser["Browser Dashboard — Markets · Alerts · Strategy Lab · AskAI"]
+    end
 
-    Tiingo --> Book
-    Yahoo --> Book
-    Book --> Broadcaster --> WS --> Browser
-    Book --> Alerts
-    Alerts --> PG
-    Alerts --> Broadcaster
-    Alerts --> PubSub
-    Browser --> API
-    API --> Quant --> PG
-    API --> AskAI --> RAG --> PG
+    subgraph CloudRun["Google Cloud Run — Spring Boot 4 (Java 25)"]
+        direction LR
+        subgraph Realtime["Real-Time Engine"]
+            Market["Market Data & Quote Book"]
+            WS["WebSocket Hub (/ws/live-rates)"]
+            Alerts["Coalesced Alert Engine"]
+        end
+
+        subgraph Analytics["Analytics & AI"]
+            Quant["5-Stage Quant Backtester"]
+            AskAI["AskAI + 11 Tools + MCP Gateway"]
+            RAG["Hybrid RAG (Local ONNX MiniLM)"]
+        end
+    end
+
+    subgraph Infra["External Feeds & GCP Services"]
+        direction LR
+        Feeds["Tiingo FX Stream & Yahoo Finance"]
+        LLM["DeepSeek / Gemini & CoinGecko MCP"]
+        GCS["Cloud Storage (Knowledge Docs)"]
+        PG[("Cloud SQL PostgreSQL (pgvector + pg_trgm)")]
+        PubSub["GCP Pub/Sub (Email & Scheduled Sync)"]
+    end
+
+    Browser <-->|"WSS / REST"| WS
+    Browser <-->|"REST"| Quant
+    Browser <-->|"REST / SSE"| AskAI
+
+    Feeds -->|"Live Ticks & Poll"| Market
+    Market -->|"Diff Updates"| WS
+    Market -->|"Generation Events"| Alerts
+    Alerts -->|"Owner Push"| WS
+    Alerts -->|"Save Alerts"| PG
+    Alerts -->|"Notify"| PubSub
+
+    Quant <-->|"OHLC & Policy Rates"| PG
+    AskAI <-->|"Hybrid Search"| RAG
+    AskAI <-->|"LLM & MCP"| LLM
+    RAG <-->|"Sync Docs"| GCS
+    RAG <-->|"HNSW + Trgm"| PG
 ```
+
+### Core Data Flows
+
+| Flow | Path |
+|---|---|
+| **Live Quotes** | Tiingo level-4 FX WebSocket + Yahoo Finance poller → `LiveQuoteBook` (normalized mids & previous-close moves) → async `LiveRateBroadcaster` → authenticated `/ws/live-rates` browser push |
+| **User Alerts** | `LiveQuotesUpdated` (generation-ordered) → `LiveQuoteAlertListener` (1s multi-pair coalescing) → `AlertEvaluationService` (5s cached rules) → PostgreSQL insert → owner-only WebSocket push + GCP Pub/Sub email/webhook |
+| **AskAI & RAG** | Browser SSE chat → `SpringAiChatRunner` (11 Java `@Tool`s + fail-closed CoinGecko MCP) → local quantized MiniLM ONNX embeddings + PostgreSQL `pgvector`/`pg_trgm` synced from GCS |
+| **Quant & Sync** | Cloud Scheduler → OIDC Pub/Sub push (`/internal/pubsub/ohlc-post-close-sync`) → PostgreSQL 10-year OHLC & policy-rate store → 5-Stage `FxMasterPipelineRunner` (Spot vs. Carry vs. Friction P&L) |
 
 ## Implemented Workspaces & Capabilities
 
