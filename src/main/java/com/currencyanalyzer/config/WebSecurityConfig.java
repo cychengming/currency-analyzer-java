@@ -93,7 +93,6 @@ public class WebSecurityConfig {
                 .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
                 .requestMatchers(
                     "/",
-                    "/index.html",
                     "/login.html",
                     "/dashboard.html",
                     "/*.css",
