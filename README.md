@@ -1,6 +1,6 @@
 # Currency Analyzer (Java)
 
-A full-stack, quant-assisted FX, metals, energy, and equity-index trading workstation built with **Java 25**, **Spring Boot 4.1.2**, **Spring AI 2.0.2**, **WebSockets**, **ta4j-core 0.29.0**, **hipparchus-stat 4.0.3**, and **PostgreSQL** (`pgvector` + `pg_trgm`). Designed for production deployment on **Google Cloud Run**, **Cloud SQL**, **Cloud Storage**, **Secret Manager**, and **Pub/Sub** while retaining backward compatibility with legacy Flask PBKDF2 password hashes and SQLite data imports.
+A full-stack, quant-assisted FX, metals, energy, and equity-index trading workstation built with **Java 25**, **Spring Boot 4.1.2**, **Spring AI 2.0.2**, **WebSockets**, **ta4j-core 0.29.0**, **hipparchus-stat 4.0.3**, and **PostgreSQL** (`pgvector` + `pg_trgm`). Designed for production deployment on **Google Cloud Run**, **Cloud SQL**, **Cloud Storage**, **Secret Manager**, and **Pub/Sub**.
 
 ## Key Engineering Highlights
 
@@ -118,7 +118,7 @@ app:
 
 ### Auth, RBAC & Security (`auth`, `config`, `V9`)
 - Persistent database-backed sessions (`CA_SESSION`), scoped CSRF protection (`X-XSRF-TOKEN`), same-origin WebSocket handshake enforcement, and login attempt rate limiting (`LoginAttemptLimiter`).
-- `ADMIN`, `MEMBER`, and `VIEWER` roles, invite-code gated registration (`AUTH_REGISTRATION_ENABLED`), `RAG_ADMIN_USERS` allowlist, and automatic Flask PBKDF2 password verification and upgrade-on-login.
+- `ADMIN`, `MEMBER`, and `VIEWER` roles, invite-code gated registration (`AUTH_REGISTRATION_ENABLED`), `RAG_ADMIN_USERS` allowlist, and PBKDF2-SHA256 (`600,000` iterations) password hashing.
 
 ## Quality, Security & Automated Verification
 
@@ -138,7 +138,7 @@ app:
 | **Runtime & Framework** | Java 25 (`maven-enforcer-plugin`), Spring Boot 4.1.2 (WebMVC + WebSocket + Security + JDBC + Actuator), Spring AI 2.0.2 |
 | **Quant & Analytics** | `ta4j-core` 0.29.0, `hipparchus-stat` 4.0.3, Jackson 2.18.4, Caffeine |
 | **Database & Migrations** | Portable Flyway migrations in `src/main/resources/db/migration/` (`V1`–`V5`, `V8`–`V11`); PostgreSQL-only `pgvector` / `pg_trgm` migrations in `src/main/resources/db/postgresql-migration/` (`V6`–`V7`) |
-| **Java Packages (`com.currencyanalyzer`)** | `ai` (`chat`, `knowledge`, `mcp.client`, `provider`, `rag`, `springai`, `tools`), `alerts`, `auth`, `config`, `marketdata`, `migration`, `pubsub`, `quant.pipeline`, `storage`, `trade`, `web` |
+| **Java Packages (`com.currencyanalyzer`)** | `ai` (`chat`, `knowledge`, `mcp.client`, `provider`, `rag`, `springai`, `tools`), `alerts`, `auth`, `config`, `marketdata`, `pubsub`, `quant.pipeline`, `storage`, `trade`, `web` |
 | **Frontend** | Static HTML/CSS/JS workspace shell in `src/main/resources/static` (WebSocket live-rate updates, Chart.js candlestick/line views, zero build-tool overhead) |
 
 ## Build and Test
@@ -195,19 +195,6 @@ If the first MiniLM ONNX model download is unavailable offline, AskAI falls back
 - **Single-instance note:** Live quote events (`LiveQuotesUpdated`) and per-user WebSocket alert fan-out are delivered in-process (`--max-instances=1`). Scaling horizontally beyond 1 instance requires routing `LiveQuotesUpdated` and `UserAlertPush` through a cross-instance broker (e.g., Redis Pub/Sub).
 - **SonarQube Cloud:** Configure the repository secret `SONAR_TOKEN` for project `cychengming_currency-analyzer-java` (`org: cychengming`) and keep SonarCloud **Automatic Analysis** off so `.github/workflows/ci.yml` uploads JaCoCo coverage and waits for the quality gate.
 
-## Import Legacy SQLite Data
-
-Stop writes to the Flask application before taking the final snapshot, then run `LegacySqliteImporter` in CLI mode:
-
-```powershell
-java -jar target\currency-analyzer-java-0.1.0-SNAPSHOT.jar `
-  --spring.main.web-application-type=none `
-  --app.legacy-import.enabled=true `
-  --source=C:\path\to\currency_monitor.db
-```
-
-The importer opens SQLite read-only, copies application tables in one transaction, skips existing keys on retry, and resets PostgreSQL identity sequences (treating naive legacy timestamps as UTC).
-
 ## Documentation
 
 - [System architecture summary & decision log (ADR)](docs/SYSTEM_ARCHITECTURE_AND_DECISIONS.md)
@@ -221,5 +208,4 @@ The importer opens SQLite read-only, copies application tables in one transactio
 - [GCP Cloud Run deployment plan](docs/GCP_CLOUD_RUN_DEPLOYMENT_PLAN.md)
 - [GCP Pub/Sub alert pipeline plan](docs/GCP_PUBSUB_ALERT_PIPELINE_PLAN.md)
 - [User role & RBAC design](docs/USER_ROLE_RBAC_DESIGN.md)
-- [Java migration plan](docs/JAVA_REFACTOR_PLAN.md)
 - [Implementation status](docs/IMPLEMENTATION_STATUS.md)
