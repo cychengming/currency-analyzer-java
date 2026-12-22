@@ -314,7 +314,7 @@ gcloud iam workload-identity-pools providers create-oidc github-provider \
   --display-name="GitHub OIDC Provider" \
   --issuer-uri="https://token.actions.githubusercontent.com" \
   --attribute-mapping="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
-  --attribute-condition="assertion.repository=='${GITHUB_REPO}' && assertion.ref=='refs/heads/master'"
+  --attribute-condition="assertion.repository=='${GITHUB_REPO}' && (assertion.ref=='refs/heads/master' || assertion.ref.startsWith('refs/tags/v'))"
 
 gcloud iam service-accounts add-iam-policy-binding "$DEPLOY_SA" \
   --role="roles/iam.workloadIdentityUser" \
