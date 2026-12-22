@@ -39,6 +39,7 @@
   - `feat!:` / `fix!:` (or `BREAKING CHANGE:` footer) — breaking change (major bump)
   - `chore:`, `docs:`, `test:`, `ci:` — maintenance, docs, tests, or CI changes (hidden from `CHANGELOG.md`; do not trigger a release on their own)
   - Never use bare/unprefixed commit messages or PR titles (e.g., `"Fix alert bug"` or `"Update README"`).
+- **PowerShell-safe PR bodies:** When running `gh pr create` or `gh pr edit` on Windows PowerShell with Markdown backticks, never pass `--body "..."` with `\`-escaped backticks (PowerShell strips backticks and leaves literal `\`). Always pipe a single-quoted here-string (`@' ... '@ | gh pr create ... --body-file -`).
 - After creating or updating any Pull Request (via `gh pr create` or pushing commits to an open PR branch), always monitor all PR checks (`gh pr checks <pr>`) until every check (`verify`, `SonarCloud Code Analysis`, `qodana`, `PR Test Integrity Audit`, `Diff Mutation Testing (PITest)`, `PostgreSQL Parity IT (Testcontainers)`) finishes.
 - Do not stop and ask the user whether to check CI — proactively inspect failing workflow logs (`gh run view <run-id> --log-failed`) and SonarCloud issues, fix all CI/test/Sonar/Qodana failures on the PR branch, push the fix, and continue monitoring until every check passes green.
 
