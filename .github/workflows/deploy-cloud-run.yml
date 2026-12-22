@@ -4,6 +4,17 @@ on:
   push:
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Semantic version release tag created by Release Please (e.g. v1.0.0)"
+        required: true
+        type: string
+      prebake_embedding_model:
+        description: "Pre-bake MiniLM ONNX model into the Docker image"
+        required: false
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       prebake_embedding_model:
@@ -15,10 +26,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-cloud-run-production
-  cancel-in-progress: false
-
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -27,10 +34,10 @@ jobs:
         with:
           fetch-depth: 0
       - name: Verify release tag is valid and on master
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Tag '${RELEASE_TAG}' must follow semver format vMAJOR.MINOR.PATCH (optional -prerelease)."
@@ -57,6 +64,9 @@ jobs:
   build-and-deploy:
     needs: verify
     if: ${{ github.event_name == 'workflow_dispatch' || vars.GCP_CLOUD_RUN_DEPLOY_ENABLED == 'true' }}
+    concurrency:
+      group: deploy-cloud-run-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -69,7 +79,7 @@ jobs:
       AR_REPO: currency-analyzer
       CLOUD_SQL_CONNECTION_NAME: ${{ vars.CLOUD_SQL_CONNECTION_NAME || 'project-3806d7a4-0bd7-416f-8c4:us-west1:currency-analyzer' }}
       SERVICE_NAME: currency-analyzer-java
-      PREBAKE_MODEL: ${{ github.event_name == 'workflow_dispatch' && inputs.prebake_embedding_model == false && 'false' || 'true' }}
+      PREBAKE_MODEL: ${{ (github.event_name == 'workflow_dispatch' || inputs.release_tag != '') && inputs.prebake_embedding_model == false && 'false' || 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -95,12 +105,19 @@ jobs:
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           IMAGE_BASE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}/app"
-          if [ "${REF_TYPE}" = "tag" ]; then
-            VERSION="${REF_NAME}"
-            IMAGE_TAG="${REF_NAME}"
+          RELEASE_VERSION=""
+          if [ -n "${INPUT_RELEASE_TAG}" ]; then
+            RELEASE_VERSION="${INPUT_RELEASE_TAG}"
+          elif [ "${REF_TYPE}" = "tag" ]; then
+            RELEASE_VERSION="${REF_NAME}"
+          fi
+          if [ -n "${RELEASE_VERSION}" ]; then
+            VERSION="${RELEASE_VERSION}"
+            IMAGE_TAG="${RELEASE_VERSION}"
             {
               echo "version=${VERSION}"
               echo "image_tag=${IMAGE_TAG}"
@@ -207,7 +224,7 @@ jobs:
 
   publish-release:
     needs: build-and-deploy
-    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && inputs.release_tag == '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

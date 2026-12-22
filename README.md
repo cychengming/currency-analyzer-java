@@ -217,10 +217,12 @@ If the first MiniLM ONNX model download is unavailable offline, AskAI falls back
 
 ## Cloud Run Production Deployment
 
-- **Tag-Triggered Releases (`.github/workflows/deploy-cloud-run.yml`):** Merging PRs to `master` runs CI checks without deploying. Production deployments trigger only when pushing a semantic version tag (`vX.Y.Z`, e.g., `git tag -a v1.0.0 -m "Release v1.0.0" && git push origin v1.0.0`) or via manual `workflow_dispatch`.
-  - Verifies the tagged commit is an ancestor of `origin/master` and runs `./mvnw verify`.
+- **Automated Release Please + Tag-Triggered Releases (`.github/workflows/release-please.yml`, `.github/workflows/deploy-cloud-run.yml`):**
+  - Merging Conventional Commit PRs to `master` runs CI checks without deploying and automatically opens/updates a rolling **Release PR** (`release-please-config.json`) that bumps `pom.xml` and updates `CHANGELOG.md`.
+  - Merging the Release PR automatically creates the semantic version tag (`vX.Y.Z`), publishes the GitHub Release, and invokes `.github/workflows/deploy-cloud-run.yml` via `workflow_call` to deploy to Cloud Run. Manual tag pushes (`git tag -a vX.Y.Z -m "Release vX.Y.Z" && git push origin vX.Y.Z`) and `workflow_dispatch` remain supported as fallbacks.
+  - Verifies the release tag format and that the commit is an ancestor of `origin/master`, then runs `./mvnw verify`.
   - Builds and pushes versioned Artifact Registry images (`app:vX.Y.Z`, `app:<sha>`, `app:latest`) with the quantized MiniLM ONNX model pre-baked into `/app/models/embeddings`.
-  - Deploys `currency-analyzer-java` to Cloud Run (`2 vCPU / 2 GiB`, `--timeout=3600`, `--min-instances=0`, `--max-instances=1`, `--cpu-throttling`, `APP_VERSION=vX.Y.Z`), connects via Cloud SQL PostgreSQL Socket Factory, mounts `DATABASE_PASSWORD`, `DEEPSEEK_API_KEY`, and `TIINGO_API_KEY` from GCP Secret Manager, enables AskAI quotas (`100` req/day, `200000` tokens/day, `$5.00` global daily cap) and CoinGecko MCP kill switches, verifies `/actuator/health/readiness`, and automatically creates a GitHub Release with generated notes.
+  - Deploys `currency-analyzer-java` to Cloud Run (`2 vCPU / 2 GiB`, `--timeout=3600`, `--min-instances=0`, `--max-instances=1`, `--cpu-throttling`, `APP_VERSION=vX.Y.Z`), connects via Cloud SQL PostgreSQL Socket Factory, mounts `DATABASE_PASSWORD`, `DEEPSEEK_API_KEY`, and `TIINGO_API_KEY` from GCP Secret Manager, enables AskAI quotas (`100` req/day, `200000` tokens/day, `$5.00` global daily cap) and CoinGecko MCP kill switches, and verifies `/actuator/health/readiness`.
 - **Single-instance note:** Live quote events (`LiveQuotesUpdated`) and per-user WebSocket alert fan-out are delivered in-process (`--max-instances=1`). Scaling horizontally beyond 1 instance requires routing `LiveQuotesUpdated` and `UserAlertPush` through a cross-instance broker (e.g., Redis Pub/Sub).
 - **SonarQube Cloud:** Configure the repository secret `SONAR_TOKEN` for project `cychengming_currency-analyzer-java` (`org: cychengming`) and keep SonarCloud **Automatic Analysis** off so `.github/workflows/ci.yml` uploads JaCoCo coverage and waits for the quality gate.
 
