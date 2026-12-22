@@ -100,6 +100,7 @@ Before pushing, scan modified files for the project's recurring static-analysis 
 - **Regex / test smells (`java:S8786`, `S5863`, `S5845`):** No backtracking regexes,
   self-assertions, or dissimilar-type `assertNotEquals`.
 
-## Step 4: Post-Push CI Verification
+## Step 4: Conventional Commits & Post-Push CI Verification
 
-After creating or pushing to any PR branch, automatically monitor all GitHub PR check runs (`gh pr checks <pr>` — `verify`, `SonarCloud Code Analysis`, `qodana`, `PR Test Integrity Audit`) until every check finishes. If any check fails, inspect the logs (`gh run view <run-id> --log-failed`) and SonarCloud issues, fix them on the PR branch, push, and re-verify until every check reaches `completed` + `success`.
+1. **Conventional Commit format (Release Please):** Ensure every commit message and the GitHub PR title follow `<type>(<optional-scope>): <short imperative summary>` (`feat:`, `fix:`, `perf:`, `refactor:`, `chore:`, `docs:`, `test:`, `ci:`, or `feat!:` for breaking changes) so `.github/workflows/release-please.yml` computes the right semver bump and `CHANGELOG.md` section.
+2. **Monitor all PR checks:** After creating or pushing to any PR branch, automatically monitor all GitHub PR check runs (`gh pr checks <pr>` — `verify`, `SonarCloud Code Analysis`, `qodana`, `PR Test Integrity Audit`) until every check finishes. If any check fails, inspect the logs (`gh run view <run-id> --log-failed`) and SonarCloud issues, fix them on the PR branch, push, and re-verify until every check reaches `completed` + `success`.
