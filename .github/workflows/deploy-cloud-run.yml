@@ -2,7 +2,8 @@ name: Deploy to Cloud Run
 
 on:
   push:
-    branches: [main, master]
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
   workflow_dispatch:
     inputs:
       prebake_embedding_model:
@@ -15,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-cloud-run-${{ github.ref }}
+  group: deploy-cloud-run-production
   cancel-in-progress: false
 
 jobs:
@@ -23,6 +24,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify release tag is valid and on master
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '${RELEASE_TAG}' must follow semver format vMAJOR.MINOR.PATCH (optional -prerelease)."
+            exit 1
+          fi
+          git fetch origin refs/heads/master:refs/remotes/origin/master
+          if ! git merge-base --is-ancestor HEAD origin/master; then
+            echo "::error::Release tag must point to a commit merged into master."
+            exit 1
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -71,14 +89,46 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
+      - id: release
+        name: Resolve release version
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          IMAGE_BASE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}/app"
+          if [ "${REF_TYPE}" = "tag" ]; then
+            VERSION="${REF_NAME}"
+            IMAGE_TAG="${REF_NAME}"
+            {
+              echo "version=${VERSION}"
+              echo "image_tag=${IMAGE_TAG}"
+              echo "docker_tags<<EOF"
+              echo "${IMAGE_BASE}:${VERSION}"
+              echo "${IMAGE_BASE}:${COMMIT_SHA}"
+              echo "${IMAGE_BASE}:latest"
+              echo "EOF"
+            } >> "${GITHUB_OUTPUT}"
+          else
+            VERSION="sha-${COMMIT_SHA:0:7}"
+            IMAGE_TAG="${COMMIT_SHA}"
+            {
+              echo "version=${VERSION}"
+              echo "image_tag=${IMAGE_TAG}"
+              echo "docker_tags<<EOF"
+              echo "${IMAGE_BASE}:${COMMIT_SHA}"
+              echo "${IMAGE_BASE}:latest"
+              echo "EOF"
+            } >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Build and push image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: true
-          tags: |
-            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/app:${{ github.sha }}
-            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/app:latest
+          tags: ${{ steps.release.outputs.docker_tags }}
           build-args: |
             PREBAKE_EMBEDDING_MODEL=${{ env.PREBAKE_MODEL }}
           cache-from: type=gha
@@ -90,7 +140,7 @@ jobs:
         with:
           service: ${{ env.SERVICE_NAME }}
           region: ${{ env.GCP_REGION }}
-          image: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/app:${{ github.sha }}
+          image: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/app:${{ steps.release.outputs.image_tag }}
           # Restored to 2 vCPU / 2 GiB: Java 25 + Spring Boot 4 + quantized MiniLM
           # ONNX Runtime + DeepSeek SSE streaming peaked at 1142 MiB RSS on 1 GiB
           # and triggered Cloud Run OOMKills mid-response. 2 vCPU / 2 GiB provides
@@ -112,6 +162,7 @@ jobs:
             DEEPSEEK_API_KEY=currency-deepseek-api-key:latest
             TIINGO_API_KEY=currency-tiingo-api-key:latest
           env_vars: |
+            APP_VERSION=${{ steps.release.outputs.version }}
             DATABASE_URL=jdbc:postgresql:///currency_analyzer?cloudSqlInstance=${{ env.CLOUD_SQL_CONNECTION_NAME }}&socketFactory=com.google.cloud.sql.postgres.SocketFactory
             DATABASE_USERNAME=currency
             DATABASE_POOL_SIZE=8
@@ -153,3 +204,29 @@ jobs:
           done
           echo "Readiness check failed for ${SERVICE_URL}" >&2
           exit 1
+
+  publish-release:
+    needs: build-and-deploy
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "GitHub Release ${RELEASE_TAG} already exists."
+            exit 0
+          fi
+          EXTRA_FLAGS=()
+          if [[ "${RELEASE_TAG}" == *-* ]]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+          gh release create "${RELEASE_TAG}" \
+            --title "${RELEASE_TAG}" \
+            --generate-notes \
+            "${EXTRA_FLAGS[@]}"
