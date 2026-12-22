@@ -15,50 +15,47 @@ A full-stack, quant-assisted FX, metals, energy, and equity-index trading workst
 
 ```mermaid
 flowchart TB
-    subgraph Client["Client"]
-        Browser["Browser Dashboard — Markets · Alerts · Strategy Lab · AskAI"]
+    subgraph Entry["Client and Market Data Feeds"]
+        Browser["Browser Dashboard"]
+        Feeds["Tiingo FX Stream + Yahoo Finance"]
     end
 
     subgraph CloudRun["Google Cloud Run — Spring Boot 4 (Java 25)"]
-        direction LR
-        subgraph Realtime["Real-Time Engine"]
-            Market["Market Data & Quote Book"]
-            WS["WebSocket Hub (/ws/live-rates)"]
-            Alerts["Coalesced Alert Engine"]
-        end
-
-        subgraph Analytics["Analytics & AI"]
-            Quant["5-Stage Quant Backtester"]
-            AskAI["AskAI + 11 Tools + MCP Gateway"]
-            RAG["Hybrid RAG (Local ONNX MiniLM)"]
-        end
+        Market["Market Data + Quote Book"]
+        WS["WebSocket Hub (/ws/live-rates)"]
+        Alerts["Coalesced Alert Engine"]
+        Quant["5-Stage Quant Backtester"]
+        AskAI["AskAI · 11 Tools · MCP Gateway"]
+        RAG["Hybrid RAG (ONNX MiniLM)"]
     end
 
-    subgraph Infra["External Feeds & GCP Services"]
-        direction LR
-        Feeds["Tiingo FX Stream & Yahoo Finance"]
-        LLM["DeepSeek / Gemini & CoinGecko MCP"]
-        GCS["Cloud Storage (Knowledge Docs)"]
+    subgraph Infra["Data, AI, and GCP Services"]
         PG[("Cloud SQL PostgreSQL (pgvector + pg_trgm)")]
-        PubSub["GCP Pub/Sub (Email & Scheduled Sync)"]
+        PubSub["GCP Pub/Sub (Email / Sync)"]
+        GCS["Cloud Storage (Knowledge Docs)"]
+        LLM["DeepSeek · Gemini · CoinGecko MCP"]
     end
 
     Browser <-->|"WSS / REST"| WS
     Browser <-->|"REST"| Quant
     Browser <-->|"REST / SSE"| AskAI
+    Feeds -->|"FX Ticks / Poll"| Market
 
-    Feeds -->|"Live Ticks & Poll"| Market
     Market -->|"Diff Updates"| WS
-    Market -->|"Generation Events"| Alerts
-    Alerts -->|"Owner Push"| WS
-    Alerts -->|"Save Alerts"| PG
-    Alerts -->|"Notify"| PubSub
+    Market -->|"Quote Events"| Alerts
+    Alerts -->|"Owner Alert"| WS
+    AskAI -->|"Hybrid Search"| RAG
 
-    Quant <-->|"OHLC & Policy Rates"| PG
-    AskAI <-->|"Hybrid Search"| RAG
-    AskAI <-->|"LLM & MCP"| LLM
-    RAG <-->|"Sync Docs"| GCS
+    Alerts -->|"Save Alerts"| PG
+    Alerts -->|"Email / Webhook"| PubSub
+    Quant <-->|"OHLC / Rates"| PG
     RAG <-->|"HNSW + Trgm"| PG
+    RAG <-->|"Sync Docs"| GCS
+    AskAI <-->|"LLM / MCP"| LLM
+
+    style Entry fill:none,stroke:#64748b,stroke-dasharray: 5 5
+    style CloudRun fill:none,stroke:#64748b,stroke-dasharray: 5 5
+    style Infra fill:none,stroke:#64748b,stroke-dasharray: 5 5
 ```
 
 ### Core Data Flows
