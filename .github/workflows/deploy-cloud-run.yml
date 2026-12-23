@@ -77,11 +77,20 @@ jobs:
       GCP_REGION: ${{ vars.GCP_REGION || 'us-west1' }}
       GCP_STORAGE_BUCKET: ${{ vars.GCP_STORAGE_BUCKET || 'currency-analyze' }}
       AR_REPO: currency-analyzer
-      CLOUD_SQL_CONNECTION_NAME: ${{ vars.CLOUD_SQL_CONNECTION_NAME || 'project-3806d7a4-0bd7-416f-8c4:us-west1:currency-analyzer-micro' }}
+      CLOUD_SQL_CONNECTION_NAME: ${{ vars.CLOUD_SQL_CONNECTION_NAME }}
+      DB_PASSWORD_SECRET: ${{ vars.DB_PASSWORD_SECRET }}
       SERVICE_NAME: currency-analyzer-java
       PREBAKE_MODEL: ${{ (github.event_name == 'workflow_dispatch' || inputs.release_tag != '') && inputs.prebake_embedding_model == false && 'false' || 'true' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate required database variables
+        shell: bash
+        run: |
+          if [ -z "${CLOUD_SQL_CONNECTION_NAME}" ] || [ -z "${DB_PASSWORD_SECRET}" ]; then
+            echo "::error::Set CLOUD_SQL_CONNECTION_NAME and DB_PASSWORD_SECRET repository variables before deploying."
+            exit 1
+          fi
 
       - id: auth
         name: Authenticate to Google Cloud
@@ -175,7 +184,7 @@ jobs:
             --max-instances=1
             --cpu-throttling
           secrets: |
-            DATABASE_PASSWORD=currency-analyzer-micro-db-password:latest
+            DATABASE_PASSWORD=${{ env.DB_PASSWORD_SECRET }}:latest
             DEEPSEEK_API_KEY=currency-deepseek-api-key:latest
             TIINGO_API_KEY=currency-tiingo-api-key:latest
           env_vars: |
