@@ -175,7 +175,7 @@ jobs:
             --max-instances=1
             --cpu-throttling
           secrets: |
-            DATABASE_PASSWORD=currency-db-password:latest
+            DATABASE_PASSWORD=currency-analyzer-micro-db-password:latest
             DEEPSEEK_API_KEY=currency-deepseek-api-key:latest
             TIINGO_API_KEY=currency-tiingo-api-key:latest
           env_vars: |
