@@ -77,7 +77,7 @@ jobs:
       GCP_REGION: ${{ vars.GCP_REGION || 'us-west1' }}
       GCP_STORAGE_BUCKET: ${{ vars.GCP_STORAGE_BUCKET || 'currency-analyze' }}
       AR_REPO: currency-analyzer
-      CLOUD_SQL_CONNECTION_NAME: ${{ vars.CLOUD_SQL_CONNECTION_NAME || 'project-3806d7a4-0bd7-416f-8c4:us-west1:currency-analyzer' }}
+      CLOUD_SQL_CONNECTION_NAME: ${{ vars.CLOUD_SQL_CONNECTION_NAME || 'project-3806d7a4-0bd7-416f-8c4:us-west1:currency-analyzer-micro' }}
       SERVICE_NAME: currency-analyzer-java
       PREBAKE_MODEL: ${{ (github.event_name == 'workflow_dispatch' || inputs.release_tag != '') && inputs.prebake_embedding_model == false && 'false' || 'true' }}
     steps:
