@@ -101,6 +101,7 @@ class LiveRateWebSocketTests {
         assertThat(messages).hasSize(1);
         JsonNode update = objectMapper.readTree(messages.getFirst());
         assertThat(update.get("type").asText()).isEqualTo("update");
+        assertThat(update.get("source").asText()).isEqualTo("poll");
         assertThat(update.get("rates").fieldNames()).toIterable().containsExactlyInAnyOrder("EUR/USD", "GBP/USD");
         assertThat(update.get("rates").get("EUR/USD").fieldNames()).toIterable()
             .containsExactly("rate", "change", "changePercent");
@@ -405,6 +406,51 @@ class LiveRateWebSocketTests {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void broadcastsStreamSourceTransitionsAndTagsSnapshots() throws Exception {
+        LiveRateBroadcaster preClient = new LiveRateBroadcaster(4);
+        preClient.updateStreamSource(true);
+        List<String> lateMessages = new ArrayList<>();
+        WebSocketSession lateSession = openSession("late-user", lateMessages);
+        assertThat(preClient.register(lateSession)).isTrue();
+        preClient.sendSnapshot(lateSession, Map.of("EUR/USD", EUR));
+        assertThat(objectMapper.readTree(lateMessages.getFirst()).get("source").asText()).isEqualTo("tiingo");
+
+        LiveRateBroadcaster broadcaster = new LiveRateBroadcaster(4);
+        List<String> messages = new ArrayList<>();
+        WebSocketSession session = openSession("source-user", messages);
+        WebSocketSession broken = openSession("broken-source-user", new ArrayList<>());
+        doThrow(new IOException("closed")).when(broken).sendMessage(any());
+        assertThat(broadcaster.register(session)).isTrue();
+        assertThat(broadcaster.register(broken)).isTrue();
+
+        broadcaster.sendSnapshot(session, Map.of("EUR/USD", EUR));
+        JsonNode initialSnapshot = objectMapper.readTree(messages.get(0));
+        assertThat(initialSnapshot.get("type").asText()).isEqualTo("snapshot");
+        assertThat(initialSnapshot.get("source").asText()).isEqualTo("poll");
+
+        // Transition false -> true emits one status frame and drops the failed client; repeated true is a no-op.
+        broadcaster.updateStreamSource(true);
+        broadcaster.updateStreamSource(true);
+        assertThat(messages).hasSize(2);
+        JsonNode status = objectMapper.readTree(messages.get(1));
+        assertThat(status.get("type").asText()).isEqualTo("status");
+        assertThat(status.get("source").asText()).isEqualTo("tiingo");
+
+        broadcaster.publishFresh(1, Map.of("EUR/USD", new LiveRate(1.10005, 0.01, 0.5)));
+        assertThat(messages).hasSize(3);
+        JsonNode tiingoUpdate = objectMapper.readTree(messages.get(2));
+        assertThat(tiingoUpdate.get("type").asText()).isEqualTo("update");
+        assertThat(tiingoUpdate.get("source").asText()).isEqualTo("tiingo");
+
+        // Transition true -> false emits poll status frame.
+        broadcaster.updateStreamSource(false);
+        assertThat(messages).hasSize(4);
+        JsonNode pollStatus = objectMapper.readTree(messages.get(3));
+        assertThat(pollStatus.get("type").asText()).isEqualTo("status");
+        assertThat(pollStatus.get("source").asText()).isEqualTo("poll");
     }
 
     private WebSocketSession openSession(String id, List<String> messages) throws Exception {

@@ -8,8 +8,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * Tiingo FX websocket frames. Quote arrays use the level-4 layout:
@@ -24,29 +24,39 @@ final class TiingoFxMessages {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int MID_INDEX = 5;
     private static final int MAX_TEXT_CHARS = 65_536;
-    private static final Set<String> FX_PAIRS = Set.of(
-        "EUR/USD",
-        "GBP/USD",
-        "USD/JPY",
-        "USD/CHF",
-        "AUD/USD",
-        "USD/CAD",
-        "NZD/USD",
-        "USD/CNY"
+    private static final Map<String, String> PAIR_TO_TICKER = Map.ofEntries(
+        Map.entry("EUR/USD", "eurusd"),
+        Map.entry("GBP/USD", "gbpusd"),
+        Map.entry("USD/JPY", "usdjpy"),
+        Map.entry("USD/CHF", "usdchf"),
+        Map.entry("AUD/USD", "audusd"),
+        Map.entry("USD/CAD", "usdcad"),
+        Map.entry("NZD/USD", "nzdusd"),
+        Map.entry("USD/CNY", "usdcny"),
+        Map.entry("GOLD/USD", "xauusd"),
+        Map.entry("SILVER/USD", "xagusd")
+    );
+    private static final Map<String, String> TICKER_TO_PAIR = Map.ofEntries(
+        Map.entry("eurusd", "EUR/USD"),
+        Map.entry("gbpusd", "GBP/USD"),
+        Map.entry("usdjpy", "USD/JPY"),
+        Map.entry("usdchf", "USD/CHF"),
+        Map.entry("audusd", "AUD/USD"),
+        Map.entry("usdcad", "USD/CAD"),
+        Map.entry("nzdusd", "NZD/USD"),
+        Map.entry("usdcny", "USD/CNY"),
+        Map.entry("xauusd", "GOLD/USD"),
+        Map.entry("xagusd", "SILVER/USD")
     );
 
     private TiingoFxMessages() {
     }
 
-    static boolean isFxPair(String pair) {
-        return pair != null && FX_PAIRS.contains(pair);
-    }
-
     static String toTicker(String pair) {
-        if (!isFxPair(pair)) {
+        if (pair == null) {
             return null;
         }
-        return pair.replace("/", "").toLowerCase(Locale.ROOT);
+        return PAIR_TO_TICKER.get(pair);
     }
 
     static String subscribeJson(String token, List<String> tickers) throws java.io.IOException {
@@ -132,9 +142,9 @@ final class TiingoFxMessages {
             if (character == '/' || character == ' ' || character == '-') {
                 continue;
             }
-            if (character >= 'a' && character <= 'z') {
-                compact.append((char) (character - 32));
-            } else if (character >= 'A' && character <= 'Z') {
+            if (character >= 'A' && character <= 'Z') {
+                compact.append((char) (character + 32));
+            } else if (character >= 'a' && character <= 'z') {
                 compact.append(character);
             } else {
                 return null;
@@ -143,8 +153,7 @@ final class TiingoFxMessages {
         if (compact.length() != 6) {
             return null;
         }
-        String pair = compact.substring(0, 3) + "/" + compact.substring(3);
-        return isFxPair(pair) ? pair : null;
+        return TICKER_TO_PAIR.get(compact.toString());
     }
 
     private static String textOf(JsonNode node) {

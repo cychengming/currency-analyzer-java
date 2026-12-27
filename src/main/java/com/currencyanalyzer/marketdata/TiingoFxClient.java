@@ -130,7 +130,11 @@ public class TiingoFxClient implements SmartLifecycle {
     }
 
     private void setStreaming(boolean active) {
+        boolean previous = marketDataService.isFxStreamActive();
         marketDataService.setFxStreamActive(active);
+        if (!previous && active) {
+            log.info("Tiingo FX stream active; receiving live quotes");
+        }
     }
 
     @Override
@@ -318,6 +322,7 @@ public class TiingoFxClient implements SmartLifecycle {
         public void onOpen(WebSocket webSocket) {
             WebSocket.Listener.super.onOpen(webSocket);
             lastFrameMillis.set(clock.millis());
+            log.info("Tiingo FX socket opened; subscribing to {} tickers", tickers.size());
             try {
                 String body = TiingoFxMessages.subscribeJson(apiKey, tickers);
                 CompletableFuture<WebSocket> future = webSocket.sendText(body, true);

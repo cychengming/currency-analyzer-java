@@ -1,16 +1,16 @@
 // Binance-Style Markets (2-Step Table -> Detail) + Per-User Alerts 2.0 Module
 
 const PAIR_METADATA = Object.freeze({
-    'EUR/USD':     { name: 'Euro / US Dollar',        cat: 'FX',      dec: 4 },
-    'GBP/USD':     { name: 'British Pound / USD',     cat: 'FX',      dec: 4 },
-    'USD/JPY':     { name: 'US Dollar / Japanese Yen',cat: 'FX',      dec: 2 },
-    'USD/CHF':     { name: 'US Dollar / Swiss Franc', cat: 'FX',      dec: 4 },
-    'AUD/USD':     { name: 'Australian Dollar / USD', cat: 'FX',      dec: 4 },
-    'USD/CAD':     { name: 'US Dollar / Canadian $',  cat: 'FX',      dec: 4 },
-    'NZD/USD':     { name: 'New Zealand Dollar / USD',cat: 'FX',      dec: 4 },
-    'USD/CNY':     { name: 'US Dollar / Chinese Yuan',cat: 'FX',      dec: 4 },
+    'EUR/USD':     { name: 'Euro / US Dollar',        cat: 'FX',      dec: 5 },
+    'GBP/USD':     { name: 'British Pound / USD',     cat: 'FX',      dec: 5 },
+    'USD/JPY':     { name: 'US Dollar / Japanese Yen',cat: 'FX',      dec: 3 },
+    'USD/CHF':     { name: 'US Dollar / Swiss Franc', cat: 'FX',      dec: 5 },
+    'AUD/USD':     { name: 'Australian Dollar / USD', cat: 'FX',      dec: 5 },
+    'USD/CAD':     { name: 'US Dollar / Canadian $',  cat: 'FX',      dec: 5 },
+    'NZD/USD':     { name: 'New Zealand Dollar / USD',cat: 'FX',      dec: 5 },
+    'USD/CNY':     { name: 'US Dollar / Chinese Yuan',cat: 'FX',      dec: 5 },
     'GOLD/USD':    { name: 'Gold Spot',               cat: 'Metals',  dec: 2 },
-    'SILVER/USD':  { name: 'Silver Spot',             cat: 'Metals',  dec: 2 },
+    'SILVER/USD':  { name: 'Silver Spot',             cat: 'Metals',  dec: 3 },
     'COPPER/USD':  { name: 'Copper Futures',          cat: 'Metals',  dec: 3 },
     'WTI/USD':     { name: 'WTI Crude Oil',           cat: 'Energy',  dec: 2 },
     'BRENT/USD':   { name: 'Brent Crude Oil',         cat: 'Energy',  dec: 2 },
@@ -448,6 +448,9 @@ function renderMarketsShell() {
     if (alertsV2State.marketSubView === 'detail') {
         renderPairDetailHeaderAndTabs();
     }
+    if (typeof updateLiveRateStatusBadge === 'function') {
+        updateLiveRateStatusBadge();
+    }
 }
 
 function renderMarketHighlights() {
@@ -538,7 +541,7 @@ function renderMarketsTable() {
             ? (tick.dir === 'up' ? ' mkt-tick-up' : ' mkt-tick-down')
             : '';
         const priceHtml = quote
-            ? `<span class="mkt-price-val${tickClass}">${escapeHtml(formatRate(quote.rate, pair))}</span>`
+            ? `<span class="mkt-price-val${tickClass}" data-price-val="${escapeHtml(pair)}">${escapeHtml(formatRate(quote.rate, pair))}</span>`
             : '<span class="muted-copy">—</span>';
         const changeHtml = quote
             ? `<div class="mkt-change-cell">
@@ -559,8 +562,8 @@ function renderMarketsTable() {
                 <div class="mkt-pair-sub">${escapeHtml(meta.name)}</div>
             </td>
             <td><span class="mkt-badge mkt-badge-muted">${escapeHtml(meta.cat)}</span></td>
-            <td style="text-align:right;">${priceHtml}</td>
-            <td style="text-align:right;">${changeHtml}</td>
+            <td style="text-align:right;" data-price-cell="${escapeHtml(pair)}">${priceHtml}</td>
+            <td style="text-align:right;" data-change-cell="${escapeHtml(pair)}">${changeHtml}</td>
             <td>${alertBadge}</td>
             <td style="text-align:right;">
                 <div class="mkt-row-actions">
@@ -592,6 +595,87 @@ function renderMarketsTable() {
             openAlertRuleModal(null, btn.dataset.quickAlert);
         });
     });
+}
+
+function restartTickFlash(el, dir) {
+    if (!el || !dir) return;
+    const cls = dir === 'up' ? 'mkt-tick-up' : 'mkt-tick-down';
+    el.classList.remove('mkt-tick-up', 'mkt-tick-down');
+    void el.offsetWidth;
+    el.classList.add(cls);
+}
+
+function patchMarketsLiveQuotes(changedPairs) {
+    const tbody = document.getElementById('marketsTableBody');
+    if (!tbody) return false;
+    const rows = tbody.querySelectorAll('tr[data-market-row]');
+    if (!rows.length) return false;
+
+    const rates = window.liveRates || {};
+    const ticks = window.liveRateTicks || {};
+    const changedSet = new Set(Array.isArray(changedPairs) ? changedPairs : []);
+
+    if (changedSet.size > 0) {
+        const rowByPair = new Map();
+        rows.forEach(tr => {
+            if (tr.dataset.marketRow) {
+                rowByPair.set(tr.dataset.marketRow, tr);
+            }
+        });
+
+        for (const pair of changedSet) {
+            const tr = rowByPair.get(pair);
+            const quote = rates[pair];
+            if (!tr || !quote) continue;
+
+            const priceCell = tr.querySelector('[data-price-cell]');
+            if (priceCell) {
+                let priceSpan = priceCell.querySelector('[data-price-val]');
+                if (!priceSpan) {
+                    priceSpan = document.createElement('span');
+                    priceSpan.className = 'mkt-price-val';
+                    priceSpan.dataset.priceVal = pair;
+                    priceCell.replaceChildren(priceSpan);
+                }
+                priceSpan.textContent = formatRate(quote.rate, pair);
+                const tick = ticks[pair];
+                if (tick) {
+                    restartTickFlash(priceSpan, tick.dir);
+                }
+            }
+
+            const changeCell = tr.querySelector('[data-change-cell]');
+            if (changeCell) {
+                changeCell.innerHTML = `<div class="mkt-change-cell">
+                    <span class="mkt-change-abs ${quote.change >= 0 ? 'positive' : 'negative'}">${escapeHtml(formatSignedChange(quote.change, pair))}</span>
+                    <span class="mkt-badge ${quote.changePercent >= 0 ? 'mkt-badge-up' : 'mkt-badge-down'}">${formatPct(quote.changePercent)}</span>
+                   </div>`;
+            }
+        }
+
+        renderMarketHighlights();
+    }
+
+    if (alertsV2State.marketSubView === 'detail' && changedSet.has(selectedPair)) {
+        const spotEl = document.getElementById('detailSpotPrice');
+        const chgEl = document.getElementById('detailChangeText');
+        const quote = rates[selectedPair];
+        if (quote) {
+            if (spotEl) {
+                spotEl.textContent = formatRate(quote.rate, selectedPair);
+                const tick = ticks[selectedPair];
+                if (tick) {
+                    restartTickFlash(spotEl, tick.dir);
+                }
+            }
+            if (chgEl) {
+                chgEl.textContent = `${formatSignedChange(quote.change, selectedPair)} (${formatPct(quote.changePercent)})`;
+                chgEl.className = `mkt-stat-val ${quote.change >= 0 ? 'positive' : 'negative'}`;
+            }
+        }
+    }
+
+    return true;
 }
 
 function showMarketsListView() {

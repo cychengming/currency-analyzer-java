@@ -242,6 +242,7 @@ public class MarketDataService {
 
     public void setFxStreamActive(boolean active) {
         fxStreamActive.set(active);
+        liveRatePublisher.updateStreamSource(active);
     }
 
     public boolean isFxStreamActive() {

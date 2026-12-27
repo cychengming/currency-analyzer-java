@@ -303,7 +303,14 @@ function loadPages() {
                             <button type="button" class="mkt-pill" data-mkt-cat="Indices">Indices</button>
                             <button type="button" class="mkt-pill" data-mkt-cat="Agri">Agri</button>
                         </div>
-                        <input type="text" id="mktTableFilter" placeholder="Filter symbol or name..." style="width: 220px; padding: 7px 10px; font-size: 13px;">
+                        <div class="mkt-toolbar-right">
+                            <div class="mkt-live-pill" id="mktLiveStatus" title="WebSocket live quote status">
+                                <span class="mkt-live-dot mkt-live-dot-connecting" aria-hidden="true"></span>
+                                <span class="mkt-live-label">Connecting WS…</span>
+                                <span class="mkt-live-time"></span>
+                            </div>
+                            <input type="text" id="mktTableFilter" placeholder="Filter symbol or name..." style="width: 220px; padding: 7px 10px; font-size: 13px;">
+                        </div>
                     </div>
 
                     <div class="mkt-table-wrap">
@@ -358,6 +365,14 @@ function loadPages() {
                             <div>
                                 <div class="mkt-stat-label">My Armed Rules</div>
                                 <div class="mkt-stat-val" id="detailArmedCount">0 active</div>
+                            </div>
+                            <div>
+                                <div class="mkt-stat-label">Live Feed</div>
+                                <div class="mkt-live-pill mkt-live-pill-compact" id="detailLiveStatus">
+                                    <span class="mkt-live-dot mkt-live-dot-connecting" aria-hidden="true"></span>
+                                    <span class="mkt-live-label">Connecting WS…</span>
+                                    <span class="mkt-live-time"></span>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -1439,6 +1454,53 @@ const LIVE_RATE_SOCKET_RETRY_MAX_MS = 30000;
 let liveRateSocket = null;
 let liveRateSocketAttempt = 0;
 let liveRateSocketRetryTimer = null;
+let liveRateSocketState = 'connecting';
+let liveRateStreamSource = 'poll';
+let liveRateLastMessageAt = null;
+
+function formatLiveRateClock(value) {
+    if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
+        return '';
+    }
+    return value.toLocaleTimeString('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+    });
+}
+
+function updateLiveRateStatusBadge() {
+    let dotClass = 'mkt-live-dot-connecting';
+    let label = 'Connecting WS…';
+    if (liveRateSocketState === 'open') {
+        if (liveRateStreamSource === 'tiingo') {
+            dotClass = 'mkt-live-dot-live';
+            label = 'Live · Tiingo';
+        } else {
+            dotClass = 'mkt-live-dot-poll';
+            label = 'WS · Yahoo Poll';
+        }
+    } else if (liveRateSocketState === 'reconnecting') {
+        dotClass = 'mkt-live-dot-reconnecting';
+        label = 'WS Reconnecting…';
+    }
+    const clock = formatLiveRateClock(liveRateLastMessageAt);
+    const timeText = clock ? `Updated ${clock}` : '';
+
+    ['mktLiveStatus', 'detailLiveStatus'].forEach(id => {
+        const container = document.getElementById(id);
+        if (!container) return;
+        const dotEl = container.querySelector('.mkt-live-dot');
+        const labelEl = container.querySelector('.mkt-live-label');
+        const timeEl = container.querySelector('.mkt-live-time');
+        if (dotEl) dotEl.className = `mkt-live-dot ${dotClass}`;
+        if (labelEl) labelEl.textContent = label;
+        if (timeEl) {
+            timeEl.textContent = timeText;
+            timeEl.hidden = !timeText;
+        }
+    });
+}
 
 function liveRateSocketIsOpen() {
     return !!liveRateSocket && liveRateSocket.readyState === WebSocket.OPEN;
@@ -1461,11 +1523,15 @@ function connectLiveRateSocket() {
     if (typeof WebSocket !== 'function') {
         return;
     }
+    liveRateSocketState = liveRateSocketAttempt > 0 ? 'reconnecting' : 'connecting';
+    updateLiveRateStatusBadge();
     const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     let socket;
     try {
         socket = new WebSocket(scheme + '//' + window.location.host + LIVE_RATE_SOCKET_PATH);
     } catch (error) {
+        liveRateSocketState = 'reconnecting';
+        updateLiveRateStatusBadge();
         scheduleLiveRateSocketRetry();
         return;
     }
@@ -1473,9 +1539,14 @@ function connectLiveRateSocket() {
     liveRateSocket = socket;
     socket.onopen = function () {
         liveRateSocketAttempt = 0;
+        liveRateSocketState = 'open';
+        updateLiveRateStatusBadge();
     };
     socket.onmessage = function (event) {
         applyLiveRateSocketMessage(event.data);
+    };
+    socket.onerror = function () {
+        console.warn('Live-rate WebSocket error');
     };
     socket.onclose = function () {
         if (liveRateSocket !== socket && liveRateSocket !== null) {
@@ -1484,6 +1555,8 @@ function connectLiveRateSocket() {
         if (liveRateSocket === socket) {
             liveRateSocket = null;
         }
+        liveRateSocketState = 'reconnecting';
+        updateLiveRateStatusBadge();
         fetchLiveRates();
         scheduleLiveRateSocketRetry();
     };
@@ -1596,25 +1669,68 @@ function applyLiveRateSocketMessage(raw) {
         }
         return;
     }
+    if (payload.source === 'tiingo' || payload.source === 'poll') {
+        liveRateStreamSource = payload.source;
+    }
+    if (payload.type === 'status') {
+        updateLiveRateStatusBadge();
+        return;
+    }
     if (!payload.rates || typeof payload.rates !== 'object' || Array.isArray(payload.rates)) {
         return;
     }
     const normalized = normalizeLiveRateQuotes(payload.rates);
     if (payload.type === 'snapshot') {
         liveRates = normalized;
+        window.liveRates = liveRates;
         window.liveRateTicks = {};
-    } else if (payload.type === 'update') {
-        const ticks = {};
-        const now = Date.now();
-        for (const [pair, nextQuote] of Object.entries(normalized)) {
-            const prevQuote = liveRates[pair];
-            if (prevQuote && nextQuote.rate !== prevQuote.rate) {
-                ticks[pair] = { dir: nextQuote.rate > prevQuote.rate ? 'up' : 'down', at: now };
-            }
+        liveRateLastMessageAt = new Date();
+        updateLiveRateStatusBadge();
+        finishLiveRateView();
+        return;
+    }
+    if (payload.type !== 'update') {
+        return;
+    }
+
+    const now = Date.now();
+    const prevTicks = window.liveRateTicks && typeof window.liveRateTicks === 'object' ? window.liveRateTicks : {};
+    const mergedTicks = {};
+    for (const [pair, tick] of Object.entries(prevTicks)) {
+        if (tick && (now - tick.at) < 1200) {
+            mergedTicks[pair] = tick;
         }
-        window.liveRateTicks = ticks;
-        liveRates = quotesWithoutRemoved({ ...liveRates, ...normalized }, payload.removed);
-    } else {
+    }
+
+    const changedPairs = [];
+    let keysChanged = Array.isArray(payload.removed) && payload.removed.length > 0;
+    for (const [pair, nextQuote] of Object.entries(normalized)) {
+        const prevQuote = liveRates[pair];
+        if (!prevQuote) {
+            keysChanged = true;
+            changedPairs.push(pair);
+            continue;
+        }
+        if (nextQuote.rate !== prevQuote.rate) {
+            mergedTicks[pair] = { dir: nextQuote.rate > prevQuote.rate ? 'up' : 'down', at: now };
+            changedPairs.push(pair);
+        } else if (nextQuote.change !== prevQuote.change || nextQuote.changePercent !== prevQuote.changePercent) {
+            changedPairs.push(pair);
+        }
+    }
+
+    window.liveRateTicks = mergedTicks;
+    liveRates = quotesWithoutRemoved({ ...liveRates, ...normalized }, payload.removed);
+    window.liveRates = liveRates;
+    liveRateLastMessageAt = new Date();
+    updateLiveRateStatusBadge();
+
+    if (!keysChanged && typeof patchMarketsLiveQuotes === 'function' && patchMarketsLiveQuotes(changedPairs)) {
+        const selectedPairEl = document.getElementById('selectedPair');
+        if (selectedPairEl) {
+            selectedPairEl.textContent = selectedPair;
+        }
+        updateWorkspaceSummary();
         return;
     }
     finishLiveRateView();
