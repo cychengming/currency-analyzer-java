@@ -4,6 +4,7 @@ import com.currencyanalyzer.ai.knowledge.KnowledgeLibrary;
 import com.currencyanalyzer.storage.ObjectStorageClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -11,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -35,6 +37,7 @@ public class RagDocumentService {
     private static final String STATUS_SKIPPED = "skipped";
     private static final String STATUS_IGNORED = "ignored";
     private static final String ACTOR_PUBSUB_GCS = "pubsub-gcs";
+    private static final long DEFAULT_STUCK_RECOVERY_MINUTES = 10L;
 
     private final RagDocumentRepository repository;
     private final ObjectStorageClient storageClient;
@@ -44,6 +47,7 @@ public class RagDocumentService {
     private final Clock clock;
     private final String defaultPrefix;
     private final long maxFileSizeBytes;
+    private final Duration stuckRecoveryAge;
 
     public RagDocumentService(
         RagDocumentRepository repository,
@@ -52,8 +56,33 @@ public class RagDocumentService {
         RagIngestionService ingestionService,
         KnowledgeLibrary knowledgeLibrary,
         Clock clock,
+        String defaultPrefix,
+        long maxFileSizeBytes
+    ) {
+        this(
+            repository,
+            storageClient,
+            documentParser,
+            ingestionService,
+            knowledgeLibrary,
+            clock,
+            defaultPrefix,
+            maxFileSizeBytes,
+            DEFAULT_STUCK_RECOVERY_MINUTES
+        );
+    }
+
+    @Autowired
+    public RagDocumentService(
+        RagDocumentRepository repository,
+        ObjectStorageClient storageClient,
+        DocumentParser documentParser,
+        RagIngestionService ingestionService,
+        KnowledgeLibrary knowledgeLibrary,
+        Clock clock,
         @Value("${app.storage.gcs.prefix:knowledge}") String defaultPrefix,
-        @Value("${app.rag.max-file-size-bytes:5242880}") long maxFileSizeBytes
+        @Value("${app.rag.max-file-size-bytes:5242880}") long maxFileSizeBytes,
+        @Value("${app.rag.stuck-recovery-minutes:10}") long stuckRecoveryMinutes
     ) {
         this.repository = repository;
         this.storageClient = storageClient;
@@ -63,6 +92,7 @@ public class RagDocumentService {
         this.clock = clock;
         this.defaultPrefix = normalizePrefixSegment(defaultPrefix);
         this.maxFileSizeBytes = maxFileSizeBytes;
+        this.stuckRecoveryAge = Duration.ofMinutes(Math.max(1L, stuckRecoveryMinutes));
     }
 
     public RagDocument upload(String originalFilename, byte[] rawBytes, String titleOverride, String username) {
@@ -221,7 +251,7 @@ public class RagDocumentService {
     }
 
     public int recoverStuckDocuments() {
-        List<RagDocument> stuck = repository.findStuckDocuments();
+        List<RagDocument> stuck = repository.findStuckDocuments(clock.instant().minus(stuckRecoveryAge));
         int recovered = 0;
         for (RagDocument document : stuck) {
             try {

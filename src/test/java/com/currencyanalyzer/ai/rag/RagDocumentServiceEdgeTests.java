@@ -179,8 +179,10 @@ class RagDocumentServiceEdgeTests {
         verify(repository).deleteById(removedId);
 
         RagStartupSyncRunner runner = new RagStartupSyncRunner(service);
-        when(repository.findStuckDocuments()).thenReturn(List.of());
+        Instant expectedCutoff = Instant.parse("2026-11-22T11:50:00Z");
+        when(repository.findStuckDocuments(expectedCutoff)).thenReturn(List.of());
         runner.syncSafely();
+        verify(repository).findStuckDocuments(expectedCutoff);
 
         RagDocumentService failingService = mock(RagDocumentService.class);
         when(failingService.recoverStuckDocuments()).thenThrow(new StorageException("no creds"));

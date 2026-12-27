@@ -113,6 +113,18 @@ public class AlertMonitoringRepository {
     }
 
     @Transactional
+    public boolean resetAlertDeliveryClaim(long id) {
+        int updated = jdbcClient.sql("""
+                UPDATE alerts
+                SET email_sent = FALSE
+                WHERE id = ? AND email_sent = TRUE
+                """)
+            .param(id)
+            .update();
+        return updated > 0;
+    }
+
+    @Transactional
     public boolean claimCooldownWindow(String pair, Instant now, Instant cutoff) {
         OffsetDateTime nowTs = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
         OffsetDateTime cutoffTs = OffsetDateTime.ofInstant(cutoff, ZoneOffset.UTC);

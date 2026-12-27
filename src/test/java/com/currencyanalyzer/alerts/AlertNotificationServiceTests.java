@@ -10,14 +10,18 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -84,6 +88,7 @@ class AlertNotificationServiceTests {
 
         AlertEntry pending = new AlertEntry(12L, "NDX/USD", 6.86, 25028.98, 26746.10, "2026-11-24T10:00:00Z", false, "percentage_change", 6.86, 2.0);
         when(repository.findAlertById(12L)).thenReturn(Optional.of(pending));
+        when(repository.markAlertDelivered(12L)).thenReturn(true);
         when(monitoringService.getSettings()).thenReturn(Map.of("alert_email", "trader@example.com"));
 
         AlertNotificationService service = new AlertNotificationService(
@@ -98,11 +103,36 @@ class AlertNotificationServiceTests {
         DeliveryResult result = service.deliver(sampleEvent(12L));
         assertThat(result).isEqualTo(new DeliveryResult("delivered", null, 12L));
         verify(repository).markAlertDelivered(12L);
+        verify(repository, never()).resetAlertDeliveryClaim(12L);
         server.verify();
     }
 
     @Test
-    void throwsAlertDeliveryExceptionOnDownstreamFailureWithoutMarkingDelivered() {
+    void skipsOutOfRaceRedeliveryWhenAnotherInstanceClaimsDeliveryFirst() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+
+        AlertEntry pending = new AlertEntry(14L, "NDX/USD", 6.86, 25028.98, 26746.10, "2026-11-24T10:00:00Z", false, "percentage_change", 6.86, 2.0);
+        when(repository.findAlertById(14L)).thenReturn(Optional.of(pending));
+        when(repository.markAlertDelivered(14L)).thenReturn(false);
+
+        AlertNotificationService service = new AlertNotificationService(
+            repository,
+            monitoringService,
+            builder.build(),
+            "https://hooks.example.com/alerts",
+            "re_test_key",
+            "alerts@example.com"
+        );
+
+        assertThat(service.deliver(sampleEvent(14L)))
+            .isEqualTo(new DeliveryResult("skipped", "already_delivered", 14L));
+        verify(repository, never()).resetAlertDeliveryClaim(14L);
+        server.verify();
+    }
+
+    @Test
+    void releasesClaimOnDownstreamFailureAndPreservesOriginalExceptionIfResetFails() {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         server.expect(requestTo("https://hooks.example.com/alerts"))
@@ -110,6 +140,7 @@ class AlertNotificationServiceTests {
 
         AlertEntry pending = new AlertEntry(15L, "NDX/USD", -2.5, 27000.0, 26325.0, "2026-11-24T10:00:00Z", false, "percentage_change", 2.5, 2.0);
         when(repository.findAlertById(15L)).thenReturn(Optional.of(pending));
+        when(repository.markAlertDelivered(15L)).thenReturn(true);
 
         AlertNotificationService service = new AlertNotificationService(
             repository,
@@ -122,7 +153,18 @@ class AlertNotificationServiceTests {
 
         assertThatThrownBy(() -> service.deliver(sampleEvent(15L)))
             .isInstanceOf(AlertDeliveryException.class);
-        verify(repository, never()).markAlertDelivered(15L);
+        verify(repository).markAlertDelivered(15L);
+        verify(repository).resetAlertDeliveryClaim(15L);
+        server.verify();
+
+        // Even if releasing the claim throws, AlertDeliveryException must still propagate so Pub/Sub retries.
+        server.reset();
+        server.expect(requestTo("https://hooks.example.com/alerts"))
+            .andRespond(withServerError());
+        doThrow(new IllegalStateException("db glitch")).when(repository).resetAlertDeliveryClaim(15L);
+
+        assertThatThrownBy(() -> service.deliver(sampleEvent(15L)))
+            .isInstanceOf(AlertDeliveryException.class);
         server.verify();
     }
 
@@ -146,5 +188,40 @@ class AlertNotificationServiceTests {
         Map<String, Object> ok = configured.sendTestNotification();
         assertThat(ok).containsEntry("success", true);
         server.verify();
+    }
+
+    @Test
+    void repositoryAtomicallyClaimsAndResetsDeliveryClaimInSql() {
+        DriverManagerDataSource dataSource = new DriverManagerDataSource(
+            "jdbc:h2:mem:alert_delivery_claim;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+            "sa",
+            ""
+        );
+        JdbcClient jdbcClient = JdbcClient.create(dataSource);
+        jdbcClient.sql("""
+                CREATE TABLE IF NOT EXISTS alerts (
+                    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                    pair VARCHAR(64),
+                    percent_change DOUBLE PRECISION,
+                    old_rate DOUBLE PRECISION,
+                    new_rate DOUBLE PRECISION,
+                    timestamp TIMESTAMP WITH TIME ZONE,
+                    email_sent BOOLEAN NOT NULL DEFAULT FALSE,
+                    alert_type VARCHAR(64),
+                    trigger_value DOUBLE PRECISION,
+                    threshold_value DOUBLE PRECISION
+                )
+                """).update();
+
+        AlertMonitoringRepository repo = new AlertMonitoringRepository(jdbcClient);
+        AlertEntry inserted = repo.insertAlert(
+            "EUR/USD", 1.5, 1.08, 1.0962, Instant.parse("2026-12-27T12:00:00Z"), "percentage_change", 1.5, 1.0
+        );
+
+        assertThat(repo.markAlertDelivered(inserted.id())).isTrue();
+        assertThat(repo.markAlertDelivered(inserted.id())).isFalse();
+        assertThat(repo.resetAlertDeliveryClaim(inserted.id())).isTrue();
+        assertThat(repo.resetAlertDeliveryClaim(inserted.id())).isFalse();
+        assertThat(repo.markAlertDelivered(inserted.id())).isTrue();
     }
 }

@@ -51,6 +51,7 @@ public class TiingoFxClient implements SmartLifecycle {
     private final Clock clock;
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicInteger failures = new AtomicInteger();
+    private volatile MarketDataMetrics metrics = MarketDataMetrics.noop();
     private volatile ExecutorService loop;
     private volatile WebSocket socket;
 
@@ -123,6 +124,13 @@ public class TiingoFxClient implements SmartLifecycle {
     static long retryDelayMs(int previousFailures) {
         int shift = Math.min(Math.max(previousFailures, 0), 4);
         return Math.min(30_000L, 2_000L << shift);
+    }
+
+    @Autowired(required = false)
+    public void bindMetrics(MarketDataMetrics metrics) {
+        MarketDataMetrics resolved = metrics == null ? MarketDataMetrics.noop() : metrics;
+        this.metrics = resolved;
+        resolved.registerTiingoStreamGauge(this, ignored -> isStreaming() ? 1.0 : 0.0);
     }
 
     boolean isStreaming() {
@@ -226,12 +234,14 @@ public class TiingoFxClient implements SmartLifecycle {
                         long now = clock.millis();
                         if (now - lastFrameMillis.get() >= staleTimeoutMs) {
                             log.warn("Tiingo FX session stalled with no frames; reconnecting");
+                            metrics.recordTiingoEvent("stalled");
                             setStreaming(false);
                             webSocket.abort();
                             break;
                         }
                         if (isStreaming() && lastQuoteMillis.get() > 0 && now - lastQuoteMillis.get() >= staleTimeoutMs) {
                             log.warn("Tiingo FX quote stream went quiet; falling back to Yahoo until next quote");
+                            metrics.recordTiingoEvent("quiet_fallback");
                             setStreaming(false);
                         }
                     }
@@ -269,6 +279,7 @@ public class TiingoFxClient implements SmartLifecycle {
             ? retryDelayMs(failures.get())
             : configuredRetryDelayMs;
         failures.incrementAndGet();
+        metrics.recordTiingoEvent("reconnect_scheduled");
         try {
             Thread.sleep(delayMs);
             return true;
@@ -323,6 +334,7 @@ public class TiingoFxClient implements SmartLifecycle {
             WebSocket.Listener.super.onOpen(webSocket);
             lastFrameMillis.set(clock.millis());
             log.info("Tiingo FX socket opened; subscribing to {} tickers", tickers.size());
+            metrics.recordTiingoEvent("connected");
             try {
                 String body = TiingoFxMessages.subscribeJson(apiKey, tickers);
                 CompletableFuture<WebSocket> future = webSocket.sendText(body, true);
@@ -385,6 +397,7 @@ public class TiingoFxClient implements SmartLifecycle {
                                 "Tiingo FX authentication failed (code={}); stopping stream and staying on Yahoo",
                                 frame.errorCode()
                             );
+                            metrics.recordTiingoEvent("auth_error");
                             running.set(false);
                             setStreaming(false);
                             webSocket.abort();
@@ -393,6 +406,7 @@ public class TiingoFxClient implements SmartLifecycle {
                         }
                         case ERROR -> {
                             log.warn("Tiingo FX server error (code={}); reconnecting", frame.errorCode());
+                            metrics.recordTiingoEvent("server_error");
                             setStreaming(false);
                             webSocket.abort();
                             closed.complete(null);

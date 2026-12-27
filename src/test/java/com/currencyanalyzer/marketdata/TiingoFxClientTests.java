@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.github.benmanes.caffeine.cache.Ticker;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.client.RestClient;
@@ -73,7 +74,9 @@ class TiingoFxClientTests {
     void listenerFeedsMidsToTheBookAndDropsTheSocketOnClose() throws Exception {
         List<Map<String, LiveRate>> published = new ArrayList<>();
         MarketDataService service = service(published);
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
         TiingoFxClient client = new TiingoFxClient(service, "secret-token", URI.create("ws://127.0.0.1:1/fx"));
+        client.bindMetrics(new MarketDataMetrics(registry));
         WebSocket socket = mock(WebSocket.class);
         when(socket.sendText(anyString(), eq(true))).thenReturn(CompletableFuture.completedFuture(socket));
         CompletableFuture<Void> closed = new CompletableFuture<>();
@@ -82,6 +85,7 @@ class TiingoFxClientTests {
         listener.onOpen(socket);
         // Connecting alone must not mark FX as streaming until a real quote arrives.
         assertThat(client.isStreaming()).isFalse();
+        assertThat(registry.get("currency_analyzer_market_tiingo_stream_active").gauge().value()).isEqualTo(0.0);
         verify(socket).sendText(org.mockito.ArgumentMatchers.contains("\"authorization\":\"secret-token\""), eq(true));
         verify(socket).sendText(org.mockito.ArgumentMatchers.contains("\"thresholdLevel\":4"), eq(true));
 
@@ -94,6 +98,7 @@ class TiingoFxClientTests {
         listener.onText(socket, "{\"messageType\":\"A\",\"data\":[\"Q\",\"eurusd\",\"2026-12-11\",1,1.08,", false);
         listener.onText(socket, "1.09,1,1.10]}", true);
         assertThat(client.isStreaming()).isTrue();
+        assertThat(registry.get("currency_analyzer_market_tiingo_stream_active").gauge().value()).isEqualTo(1.0);
         listener.onText(socket, "x".repeat(70_000), false);
         listener.onText(socket, "trailing", true);
         when(socket.sendText(anyString(), eq(true))).thenReturn(CompletableFuture.failedFuture(new IOException("subscribe")));
@@ -101,6 +106,7 @@ class TiingoFxClientTests {
         client.quoteListener(failedSubscribe, List.of("eurusd")).onOpen(socket);
         assertThat(failedSubscribe).isCompletedExceptionally();
         assertThat(client.isStreaming()).isFalse();
+        assertThat(registry.get("currency_analyzer_market_tiingo_stream_active").gauge().value()).isEqualTo(0.0);
         verify(socket).abort();
 
         assertThat(published).hasSize(1);
@@ -306,6 +312,7 @@ class TiingoFxClientTests {
         try {
             AtomicInteger attempts = new AtomicInteger();
             CountDownLatch stoppedAfterAuth = new CountDownLatch(1);
+            SimpleMeterRegistry registry = new SimpleMeterRegistry();
             TiingoFxClient client = new TiingoFxClient(
                 service(new ArrayList<>()),
                 "secret-token",
@@ -331,6 +338,7 @@ class TiingoFxClientTests {
                 1_000L,
                 Clock.systemUTC()
             );
+            client.bindMetrics(new MarketDataMetrics(registry));
 
             client.start();
             assertThat(stoppedAfterAuth.await(2, TimeUnit.SECONDS)).isTrue();
@@ -340,6 +348,11 @@ class TiingoFxClientTests {
             assertThat(client.isRunning()).isFalse();
             assertThat(client.isStreaming()).isFalse();
             assertThat(attempts.get()).isEqualTo(2);
+            assertThat(registry.get("currency_analyzer_market_tiingo_stream_active").gauge().value()).isEqualTo(0.0);
+            assertThat(registry.get("currency_analyzer_market_tiingo_events_total").tag("event", "connected").counter().count())
+                .isEqualTo(1.0);
+            assertThat(registry.get("currency_analyzer_market_tiingo_events_total").tag("event", "auth_error").counter().count())
+                .isEqualTo(1.0);
             assertThat(appender.list)
                 .extracting(ILoggingEvent::getFormattedMessage)
                 .isNotEmpty()

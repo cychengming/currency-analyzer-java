@@ -94,7 +94,7 @@ public class AlertNotificationService {
         if (stored.isEmpty()) {
             return new DeliveryResult(STATUS_SKIPPED, "alert_not_found", event.alertId());
         }
-        if (stored.get().emailSent()) {
+        if (stored.get().emailSent() || !repository.markAlertDelivered(event.alertId())) {
             return new DeliveryResult(STATUS_SKIPPED, "already_delivered", event.alertId());
         }
 
@@ -115,23 +115,35 @@ public class AlertNotificationService {
             : userRuleRepository.findUserAlertById(event.alertId());
         Long ownerUserId = userAlert.map(UserAlertEntry::userId).orElse(event.userId());
 
-        if (ownerUserId != null) {
-            if (!Boolean.FALSE.equals(event.notifyEmail()) && userRuleRepository != null) {
-                String userRecipient = trim(userRuleRepository.findAlertEmail(ownerUserId));
-                String subject = buildUserSubject(event);
-                dispatchEmail(subject, summary, userRecipient);
+        try {
+            if (ownerUserId != null) {
+                if (!Boolean.FALSE.equals(event.notifyEmail()) && userRuleRepository != null) {
+                    String userRecipient = trim(userRuleRepository.findAlertEmail(ownerUserId));
+                    String subject = buildUserSubject(event);
+                    dispatchEmail(subject, summary, userRecipient);
+                }
+            } else {
+                dispatchWebhook(summary, event);
+                dispatchEmail(
+                    "Currency Analyzer Alert: " + event.pair(),
+                    summary,
+                    configuredAlertEmail()
+                );
             }
-        } else {
-            dispatchWebhook(summary, event);
-            dispatchEmail(
-                "Currency Analyzer Alert: " + event.pair(),
-                summary,
-                configuredAlertEmail()
-            );
+        } catch (RuntimeException exception) {
+            releaseDeliveryClaimQuietly(event.alertId());
+            throw exception;
         }
 
-        repository.markAlertDelivered(event.alertId());
         return new DeliveryResult("delivered", null, event.alertId());
+    }
+
+    private void releaseDeliveryClaimQuietly(long alertId) {
+        try {
+            repository.resetAlertDeliveryClaim(alertId);
+        } catch (RuntimeException resetException) {
+            log.warn("Failed to release delivery claim for alert {}: {}", alertId, resetException.getMessage());
+        }
     }
 
     public Map<String, Object> sendUserTestEmail(long userId) {

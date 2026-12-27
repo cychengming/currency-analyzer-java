@@ -9,6 +9,8 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
@@ -181,5 +183,18 @@ class RagDocumentRepositoryTests {
         assertTrue(repository.findReadyChunksByDocumentIds(null).isEmpty());
 
         assertEquals("%100\\%\\_\\\\test%", RagDocumentRepository.toLikePattern("100%_\\test"));
+
+        Instant cutoff = Instant.parse("2026-11-22T11:50:00Z");
+        when(jdbcTemplate.query(
+            contains("updated_at < ?"),
+            any(RowMapper.class),
+            eq(OffsetDateTime.ofInstant(cutoff, ZoneOffset.UTC))
+        )).thenReturn(List.of());
+        assertTrue(repository.findStuckDocuments(cutoff).isEmpty());
+        verify(jdbcTemplate).query(
+            contains("updated_at < ?"),
+            any(RowMapper.class),
+            eq(OffsetDateTime.ofInstant(cutoff, ZoneOffset.UTC))
+        );
     }
 }
