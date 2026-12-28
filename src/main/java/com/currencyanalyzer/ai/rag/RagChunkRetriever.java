@@ -42,6 +42,8 @@ public class RagChunkRetriever {
     private static final double MAX_SCORE_GAP_BELOW_STRONG_TOP = 0.18;
     private static final int QUERY_EMBEDDING_CONCURRENCY = 2;
     private static final int QUERY_EMBED_TIMEOUT_SECONDS = 10;
+    private static final int LEXICAL_SEARCH_CONCURRENCY = 4;
+    private static final int LEXICAL_SEARCH_TIMEOUT_SECONDS = 10;
     private static final int QUERY_CACHE_MAX_SIZE = 1_000;
     private static final Duration QUERY_CACHE_TTL = Duration.ofMinutes(10);
     static final int RRF_K = 60;
@@ -58,6 +60,14 @@ public class RagChunkRetriever {
         QUERY_EMBEDDING_CONCURRENCY,
         runnable -> {
             Thread thread = new Thread(runnable, "rag-query-embed");
+            thread.setDaemon(true);
+            return thread;
+        }
+    );
+    private final ExecutorService lexicalSearchExecutor = Executors.newFixedThreadPool(
+        LEXICAL_SEARCH_CONCURRENCY,
+        runnable -> {
+            Thread thread = new Thread(runnable, "rag-lexical-search");
             thread.setDaemon(true);
             return thread;
         }
@@ -106,8 +116,10 @@ public class RagChunkRetriever {
         String trimmed = query.strip();
         int candidateLimit = Math.max(limit * 4, 24);
 
+        Future<List<RagChunk.RagSearchHit>> lexicalFuture =
+            lexicalSearchExecutor.submit(() -> lexicalSearch(trimmed, candidateLimit));
         List<RagChunk.RagSearchHit> vectorHits = vectorSearch(trimmed, candidateLimit);
-        List<RagChunk.RagSearchHit> lexicalHits = lexicalSearch(trimmed, candidateLimit);
+        List<RagChunk.RagSearchHit> lexicalHits = awaitLexicalSearch(lexicalFuture);
 
         Map<ChunkKey, Double> rawScores = collectAdjustedRawScores(vectorHits, lexicalHits);
         List<RagChunk.RagSearchHit> fused;
@@ -215,9 +227,28 @@ public class RagChunkRetriever {
         }
     }
 
+    private List<RagChunk.RagSearchHit> awaitLexicalSearch(Future<List<RagChunk.RagSearchHit>> lexicalFuture) {
+        try {
+            List<RagChunk.RagSearchHit> hits = lexicalFuture.get(LEXICAL_SEARCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return hits == null ? List.of() : hits;
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            lexicalFuture.cancel(true);
+            return List.of();
+        } catch (TimeoutException | ExecutionException | RuntimeException exception) {
+            lexicalFuture.cancel(true);
+            String reason = exception instanceof ExecutionException && exception.getCause() != null
+                ? exception.getCause().getMessage()
+                : exception.getMessage();
+            log.warn("Lexical retrieval failed; continuing with vector results ({})", reason);
+            return List.of();
+        }
+    }
+
     @PreDestroy
     void shutdown() {
         queryEmbeddingExecutor.shutdownNow();
+        lexicalSearchExecutor.shutdownNow();
     }
 
     /**

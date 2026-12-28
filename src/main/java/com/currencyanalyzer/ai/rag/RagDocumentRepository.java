@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -15,12 +16,15 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
@@ -28,6 +32,15 @@ public class RagDocumentRepository {
 
     private static final Logger log = LoggerFactory.getLogger(RagDocumentRepository.class);
     private static final int MAX_SQL_LEXICAL_TERMS = 6;
+    private static final int JDBC_BATCH_SIZE = 500;
+    private static final String INSERT_CHUNK_WITH_VECTOR_SQL = """
+            INSERT INTO rag_chunks (id, document_id, chunk_index, heading, content, char_count, embedding, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, CAST(? AS vector), ?)
+            """;
+    private static final String INSERT_CHUNK_PLAIN_SQL = """
+            INSERT INTO rag_chunks (id, document_id, chunk_index, heading, content, char_count, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """;
     private static final String FIND_READY_BY_DOCUMENT_IDS_SQL = """
             SELECT d.id AS document_id,
                    d.title AS document_title,
@@ -41,34 +54,6 @@ public class RagDocumentRepository {
             WHERE d.status = 'READY'
               AND d.id IN (:documentIds)
             ORDER BY d.created_at DESC, c.chunk_index ASC
-            """;
-    private static final String SEARCH_LEXICAL_PG_TRGM_SQL = """
-            SELECT d.id AS document_id,
-                   d.title AS document_title,
-                   d.filename AS filename,
-                   d.source AS source,
-                   c.chunk_index AS chunk_index,
-                   c.heading AS heading,
-                   c.content AS content
-            FROM rag_chunks c
-            JOIN rag_documents d ON d.id = c.document_id
-            WHERE d.status = 'READY'
-              AND (
-                  word_similarity(?, c.content) > 0.15
-                  OR word_similarity(?, COALESCE(c.heading, '')) > 0.20
-                  OR word_similarity(?, d.title) > 0.20
-                  OR c.content ILIKE ANY (ARRAY[?, ?, ?, ?, ?, ?, ?]::text[])
-                  OR COALESCE(c.heading, '') ILIKE ANY (ARRAY[?, ?, ?, ?, ?, ?, ?]::text[])
-                  OR d.title ILIKE ANY (ARRAY[?, ?, ?, ?, ?, ?, ?]::text[])
-              )
-            ORDER BY GREATEST(
-                word_similarity(?, d.title),
-                word_similarity(?, COALESCE(c.heading, '')),
-                word_similarity(?, c.content)
-            ) DESC,
-            d.created_at DESC,
-            c.chunk_index ASC
-            LIMIT ?
             """;
 
     private final JdbcTemplate jdbcTemplate;
@@ -330,14 +315,13 @@ public class RagDocumentRepository {
         }
         jdbcTemplate.update("DELETE FROM rag_chunks WHERE document_id = ?", documentId);
         boolean vectorEnabled = isPgVectorAvailable();
+        List<Object[]> vectorBatch = new ArrayList<>();
+        List<Object[]> plainBatch = new ArrayList<>();
         for (ChunkRecord chunk : chunks) {
             UUID chunkId = UUID.randomUUID();
             String heading = chunk.heading() == null ? null : truncate(chunk.heading(), 255);
             if (vectorEnabled && chunk.embedding() != null && chunk.embedding().length > 0) {
-                jdbcTemplate.update("""
-                        INSERT INTO rag_chunks (id, document_id, chunk_index, heading, content, char_count, embedding, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, CAST(? AS vector), ?)
-                        """,
+                vectorBatch.add(new Object[] {
                     chunkId,
                     documentId,
                     chunk.chunkIndex(),
@@ -346,12 +330,9 @@ public class RagDocumentRepository {
                     chunk.content().length(),
                     toVectorLiteral(chunk.embedding()),
                     timestamp
-                );
+                });
             } else {
-                jdbcTemplate.update("""
-                        INSERT INTO rag_chunks (id, document_id, chunk_index, heading, content, char_count, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """,
+                plainBatch.add(new Object[] {
                     chunkId,
                     documentId,
                     chunk.chunkIndex(),
@@ -359,10 +340,22 @@ public class RagDocumentRepository {
                     chunk.content(),
                     chunk.content().length(),
                     timestamp
-                );
+                });
             }
         }
+        executeBatch(INSERT_CHUNK_WITH_VECTOR_SQL, vectorBatch);
+        executeBatch(INSERT_CHUNK_PLAIN_SQL, plainBatch);
         return true;
+    }
+
+    private void executeBatch(String sql, List<Object[]> rows) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        for (int start = 0; start < rows.size(); start += JDBC_BATCH_SIZE) {
+            int end = Math.min(rows.size(), start + JDBC_BATCH_SIZE);
+            jdbcTemplate.batchUpdate(sql, rows.subList(start, end));
+        }
     }
 
     public List<RagChunk.RagSearchHit> searchByVector(float[] queryVector, double similarityThreshold, int limit) {
@@ -439,6 +432,7 @@ public class RagDocumentRepository {
         );
     }
 
+    @Transactional(readOnly = true)
     public List<ReadyChunk> searchLexicalCandidates(String normalizedQuery, List<String> terms, int limit) {
         if (normalizedQuery == null || normalizedQuery.isBlank() || limit < 1) {
             return List.of();
@@ -446,37 +440,116 @@ public class RagDocumentRepository {
         if (!isPgTrgmAvailable()) {
             return findAllReadyChunks();
         }
-        String[] patterns = new String[MAX_SQL_LEXICAL_TERMS + 1];
-        patterns[0] = toLikePattern(normalizedQuery);
-        int slot = 1;
+        List<String> patterns = collectLexicalPatterns(normalizedQuery, terms);
+        String sql = buildPgTrgmLexicalSql(patterns.size());
+        Object[] params = buildPgTrgmLexicalParams(normalizedQuery, patterns, limit);
+
+        try {
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                jdbcTemplate.execute("SET LOCAL pg_trgm.word_similarity_threshold = 0.15");
+            }
+            return jdbcTemplate.query(sql, (rs, rowNum) -> mapReadyChunk(rs), params);
+        } catch (RuntimeException exception) {
+            log.warn("PostgreSQL pg_trgm lexical query failed; falling back to full scan ({})", exception.getMessage());
+            return findAllReadyChunks();
+        }
+    }
+
+    public static List<String> collectLexicalPatterns(String normalizedQuery, List<String> terms) {
+        List<String> patterns = new ArrayList<>(MAX_SQL_LEXICAL_TERMS + 1);
+        String queryTerm = normalizedQuery.strip();
+        patterns.add(toLikePattern(queryTerm));
         if (terms != null) {
+            Set<String> seen = new LinkedHashSet<>();
+            seen.add(queryTerm);
             for (String term : terms) {
-                if (term != null && !term.isBlank() && slot < patterns.length) {
-                    patterns[slot++] = toLikePattern(term.trim());
+                if (term != null && !term.isBlank()) {
+                    String trimmed = term.trim();
+                    if (seen.add(trimmed) && patterns.size() < MAX_SQL_LEXICAL_TERMS + 1) {
+                        patterns.add(toLikePattern(trimmed));
+                    }
                 }
             }
         }
-        Object[] params = new Object[28];
+        return List.copyOf(patterns);
+    }
+
+    public static String buildPgTrgmLexicalSql(int patternCount) {
+        int count = Math.max(1, patternCount);
+        String contentLikeClause = joinDisjunction("c.content ILIKE ?", count);
+        String headingLikeClause = joinDisjunction("c.heading ILIKE ?", count);
+        String titleLikeClause = joinDisjunction("d.title ILIKE ?", count);
+        return """
+            WITH matched_chunks AS (
+                SELECT c.id
+                FROM rag_chunks c
+                WHERE c.content %> ?
+                   OR c.heading %> ?
+                   OR """ + contentLikeClause + """
+                   OR """ + headingLikeClause + """
+                UNION
+                SELECT c.id
+                FROM rag_chunks c
+                JOIN rag_documents d ON d.id = c.document_id
+                WHERE d.status = 'READY'
+                  AND (
+                      d.title %> ?
+                      OR """ + titleLikeClause + """
+                  )
+            )
+            SELECT d.id AS document_id,
+                   d.title AS document_title,
+                   d.filename AS filename,
+                   d.source AS source,
+                   c.chunk_index AS chunk_index,
+                   c.heading AS heading,
+                   c.content AS content
+            FROM matched_chunks m
+            JOIN rag_chunks c ON c.id = m.id
+            JOIN rag_documents d ON d.id = c.document_id
+            WHERE d.status = 'READY'
+            ORDER BY GREATEST(
+                word_similarity(?, d.title),
+                word_similarity(?, COALESCE(c.heading, '')),
+                word_similarity(?, c.content)
+            ) DESC,
+            d.created_at DESC,
+            c.chunk_index ASC
+            LIMIT ?
+            """;
+    }
+
+    public static Object[] buildPgTrgmLexicalParams(String normalizedQuery, List<String> patterns, int limit) {
+        Object[] params = new Object[7 + patterns.size() * 3];
         int p = 0;
         params[p++] = normalizedQuery;
         params[p++] = normalizedQuery;
+        for (String pattern : patterns) {
+            params[p++] = pattern;
+        }
+        for (String pattern : patterns) {
+            params[p++] = pattern;
+        }
         params[p++] = normalizedQuery;
-        for (int repeat = 0; repeat < 3; repeat++) {
-            for (String pattern : patterns) {
-                params[p++] = pattern;
-            }
+        for (String pattern : patterns) {
+            params[p++] = pattern;
         }
         params[p++] = normalizedQuery;
         params[p++] = normalizedQuery;
         params[p++] = normalizedQuery;
         params[p] = limit;
+        return params;
+    }
 
-        try {
-            return jdbcTemplate.query(SEARCH_LEXICAL_PG_TRGM_SQL, (rs, rowNum) -> mapReadyChunk(rs), params);
-        } catch (RuntimeException exception) {
-            log.warn("PostgreSQL pg_trgm lexical query failed; falling back to full scan ({})", exception.getMessage());
-            return findAllReadyChunks();
+    private static String joinDisjunction(String predicate, int count) {
+        StringBuilder builder = new StringBuilder();
+        for (int index = 0; index < count; index++) {
+            if (index > 0) {
+                builder.append(" OR ");
+            }
+            builder.append(predicate);
         }
+        return builder.toString();
     }
 
     private boolean detectPgVector() throws SQLException {

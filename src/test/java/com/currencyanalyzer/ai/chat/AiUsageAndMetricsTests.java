@@ -41,6 +41,8 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -110,6 +112,28 @@ class AiUsageAndMetricsTests {
             assertEquals(1.0, registry.get("currency_analyzer_ai_rate_limited_total").tag("reason", "global_cost").counter().count());
             assertTrue(registry.get("currency_analyzer_ai_tokens_total").tag("direction", "input").counter().count() >= 1000);
             assertTrue(registry.get("currency_analyzer_ai_estimated_cost_usd_total").counter().count() > 0.0);
+
+            AiUsageRepository.DailyUsageSnapshot aliceSnapshot = repo.usageSnapshotSince("alice", fixedClock.instant().minusSeconds(60));
+            assertEquals(2, aliceSnapshot.userRequests());
+            assertTrue(aliceSnapshot.userCostUsd().compareTo(BigDecimal.ZERO) > 0);
+            assertTrue(aliceSnapshot.globalCostUsd().compareTo(aliceSnapshot.userCostUsd()) > 0);
+
+            AiUsageRepository spiedRepo = org.mockito.Mockito.spy(repo);
+            AiUsageService spyService = new AiUsageService(spiedRepo, fixedClock, metrics, props);
+            assertThrows(AiUsageLimitException.class, () -> spyService.ensureWithinDailyLimit("alice", 0));
+            verify(spiedRepo, times(1)).usageSnapshotSince(org.mockito.ArgumentMatchers.eq("alice"), any());
+            verify(spiedRepo, never()).globalCostSince(any());
+            verify(spiedRepo, never()).totalsSince(anyString(), any());
+
+            // When only global limit is configured, totalsSince is skipped cleanly
+            AiUsageRepository mockedRepo = mock(AiUsageRepository.class);
+            when(mockedRepo.globalCostSince(any())).thenReturn(new BigDecimal("0.001"));
+            AiAssistantProperties onlyGlobalProps = new AiAssistantProperties();
+            onlyGlobalProps.getUsage().setDailyGlobalCostLimitUsd(new BigDecimal("5.00"));
+            new AiUsageService(mockedRepo, fixedClock, metrics, onlyGlobalProps).ensureWithinDailyLimit("alice", 0);
+            verify(mockedRepo, times(1)).globalCostSince(any());
+            verify(mockedRepo, never()).totalsSince(anyString(), any());
+            verify(mockedRepo, never()).usageSnapshotSince(anyString(), any());
         } finally {
             dataSource.destroy();
         }

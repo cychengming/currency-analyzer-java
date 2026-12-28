@@ -25,6 +25,9 @@ import java.util.Optional;
  */
 public final class PersistentSessionFilter extends OncePerRequestFilter {
 
+    static final String REQUEST_ACCOUNT_ATTR =
+        PersistentSessionFilter.class.getName() + ".AUTHENTICATED_ACCOUNT";
+
     private final PersistentSessionService persistentSessionService;
     private final SecurityContextRepository securityContextRepository =
         new HttpSessionSecurityContextRepository();
@@ -53,6 +56,7 @@ public final class PersistentSessionFilter extends OncePerRequestFilter {
         Optional<UserAccount> maybeAccount = persistentSessionService.validateRequestCookie(request, response);
         if (maybeAccount.isPresent()) {
             UserAccount account = maybeAccount.get();
+            request.setAttribute(REQUEST_ACCOUNT_ATTR, account);
             UserRole effectiveRole = persistentSessionService.resolveEffectiveRole(account);
             User principal = new User(
                 account.username(),

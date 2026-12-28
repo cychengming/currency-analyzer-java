@@ -51,7 +51,10 @@ public final class AccountStatusFilter extends OncePerRequestFilter {
             return;
         }
 
-        Optional<UserAccount> maybeAccount = userRepository.findByUsername(authentication.getName());
+        Optional<UserAccount> maybeAccount = cachedRequestAccount(request, authentication.getName());
+        if (maybeAccount.isEmpty()) {
+            maybeAccount = userRepository.findByUsername(authentication.getName());
+        }
         if (maybeAccount.isEmpty()) {
             filterChain.doFilter(request, response);
             return;
@@ -85,6 +88,14 @@ public final class AccountStatusFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private static Optional<UserAccount> cachedRequestAccount(HttpServletRequest request, String username) {
+        Object attr = request.getAttribute(PersistentSessionFilter.REQUEST_ACCOUNT_ATTR);
+        if (attr instanceof UserAccount account && account.username().equalsIgnoreCase(username)) {
+            return Optional.of(account);
+        }
+        return Optional.empty();
     }
 
     private static boolean authoritiesMatch(Authentication authentication, UserRole expectedRole) {

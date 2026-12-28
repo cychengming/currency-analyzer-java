@@ -17,10 +17,12 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -173,17 +175,22 @@ public class IncrementalOhlcSyncService {
         LocalDate targetClosed = lastCompletedNyTradingDate(clock);
 
         if (pairs != null) {
+            Set<String> normalizedPairs = new LinkedHashSet<>();
             for (String rawPair : pairs) {
-                if (rawPair == null || rawPair.isBlank()) {
-                    continue;
+                if (rawPair != null && !rawPair.isBlank()) {
+                    normalizedPairs.add(rawPair.strip().toUpperCase(Locale.ROOT));
                 }
-                String pair = rawPair.strip().toUpperCase(Locale.ROOT);
-                Optional<LocalDate> latest = repository.findLatestOhlcDate(pair);
-                if (latest.isEmpty() || (latest.get().isBefore(effectiveEnd) && latest.get().isBefore(targetClosed))) {
-                    try {
-                        syncPair(pair);
-                    } catch (RuntimeException exception) {
-                        log.warn("Read-through OHLC sync failed for {}: {}", pair, exception.getMessage());
+            }
+            if (!normalizedPairs.isEmpty()) {
+                Map<String, LocalDate> latestByPair = repository.findLatestOhlcDates(normalizedPairs);
+                for (String pair : normalizedPairs) {
+                    LocalDate latest = latestByPair.get(pair);
+                    if (latest == null || (latest.isBefore(effectiveEnd) && latest.isBefore(targetClosed))) {
+                        try {
+                            syncPair(pair);
+                        } catch (RuntimeException exception) {
+                            log.warn("Read-through OHLC sync failed for {}: {}", pair, exception.getMessage());
+                        }
                     }
                 }
             }

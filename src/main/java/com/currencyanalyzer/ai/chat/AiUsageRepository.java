@@ -36,6 +36,29 @@ public class AiUsageRepository {
         );
     }
 
+    public DailyUsageSnapshot usageSnapshotSince(String username, Instant since) {
+        OffsetDateTime cutoff = OffsetDateTime.ofInstant(since, ZoneOffset.UTC);
+        return jdbcTemplate.queryForObject("""
+                SELECT COALESCE(SUM(CASE WHEN username = ? THEN request_count ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN username = ? THEN COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN username = ? THEN COALESCE(estimated_cost_usd, 0) ELSE 0 END), 0),
+                       COALESCE(SUM(COALESCE(estimated_cost_usd, 0)), 0)
+                FROM ai_usage
+                WHERE created_at >= ?
+                """,
+            (resultSet, rowNumber) -> new DailyUsageSnapshot(
+                resultSet.getInt(1),
+                resultSet.getInt(2),
+                nonNegative(resultSet.getBigDecimal(3)),
+                nonNegative(resultSet.getBigDecimal(4))
+            ),
+            username,
+            username,
+            username,
+            cutoff
+        );
+    }
+
     public BigDecimal globalCostSince(Instant since) {
         BigDecimal total = jdbcTemplate.queryForObject("""
                 SELECT COALESCE(SUM(COALESCE(estimated_cost_usd, 0)), 0)
@@ -100,6 +123,13 @@ public class AiUsageRepository {
 
         public UsageTotals {
             costUsd = nonNegative(costUsd);
+        }
+    }
+
+    public record DailyUsageSnapshot(int userRequests, int userTokens, BigDecimal userCostUsd, BigDecimal globalCostUsd) {
+        public DailyUsageSnapshot {
+            userCostUsd = nonNegative(userCostUsd);
+            globalCostUsd = nonNegative(globalCostUsd);
         }
     }
 }

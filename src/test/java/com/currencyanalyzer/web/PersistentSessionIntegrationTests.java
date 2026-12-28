@@ -121,6 +121,18 @@ class PersistentSessionIntegrationTests {
             .andExpect(jsonPath("$.username").value("ps_trader"))
             .andExpect(jsonPath("$.role").value("MEMBER"));
 
+        // Static assets return public Cache-Control while dashboard.html stays uncached
+        mockMvc.perform(get("/static/styles.css"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", containsString("max-age=3600")))
+            .andExpect(header().string("Cache-Control", containsString("public")));
+        mockMvc.perform(get("/dashboard.html"))
+            .andExpect(status().isOk())
+            .andExpect(result -> assertFalse(
+                String.valueOf(result.getResponse().getHeader("Cache-Control")).contains("max-age=3600"),
+                "HTML entrypoints must not inherit 1h static caching"
+            ));
+
         mockMvc.perform(get("/api/settings").cookie(caSession))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.trend_threshold").isNumber());
