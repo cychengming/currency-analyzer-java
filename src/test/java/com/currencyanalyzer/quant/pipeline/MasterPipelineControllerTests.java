@@ -183,6 +183,54 @@ class MasterPipelineControllerTests {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.targets[1].discretionary_alignment").value("DIVERGENT"));
 
+        // Read-only live targets can fall back to in-memory OHLC without writing rows on GET
+        MarketDataService liveMockMarket = Mockito.mock(MarketDataService.class);
+        LocalDate latestClosed = IncrementalOhlcSyncService.lastCompletedNyTradingDate(clock);
+        Mockito.when(liveMockMarket.fetchHistoricalOhlc(Mockito.eq("NZD/USD"), Mockito.anyInt()))
+            .thenReturn(generateBars(latestClosed, 30, 0.6000, 0.0005));
+        MasterPipelineService readOnlyService = new MasterPipelineService(
+            new IncrementalOhlcSyncService(alignedRepository, liveMockMarket, clock, 3650, false),
+            alignedRepository,
+            new FxMasterPipelineRunner(new VolatilityTargetRiskSizer(), new ExecutionAndCarrySimulator()),
+            new VolatilityTargetRiskSizer(),
+            new RuleBacktestEngine(),
+            liveMockMarket,
+            Mockito.mock(com.currencyanalyzer.trade.TradeJournalRepository.class),
+            java.util.Map.of(
+                CarverAqrSignalEngine.ENGINE_ID,
+                new MasterStrategyProfile(
+                    CarverAqrSignalEngine.ENGINE_ID,
+                    "Carver / AQR Trend + Carry Spine",
+                    new CarverAqrSignalEngine(),
+                    new RegimeRiskOverlay() {
+                        @Override
+                        public String id() {
+                            return "none";
+                        }
+
+                        @Override
+                        public double riskMultiplier(
+                            LocalDate date,
+                            PortfolioState state,
+                            java.util.Map<String, Double> pairAnnualizedVols
+                        ) {
+                            return 1.0;
+                        }
+                    }
+                )
+            ),
+            clock
+        );
+        try {
+            java.util.Map<String, Object> readOnlyResult = readOnlyService.computeLiveTargets(
+                "", 25000.0, 10.0, CarverAqrSignalEngine.ENGINE_ID, List.of("NZD/USD")
+            );
+            assertThat(readOnlyResult.get("success")).isEqualTo(true);
+            assertThat(alignedRepository.countOhlcBars("NZD/USD")).isZero();
+        } finally {
+            readOnlyService.shutdownExecutor();
+        }
+
         // Empty-body pipeline backtest exercises PipelineBacktestRequest.defaults() on seeded pairs
         alignedRepository.upsertOhlcBars("GBP/USD", "SEED", generateBars(
             IncrementalOhlcSyncService.lastCompletedNyTradingDate(clock), 340, 1.2400, 0.0003), clock.instant());

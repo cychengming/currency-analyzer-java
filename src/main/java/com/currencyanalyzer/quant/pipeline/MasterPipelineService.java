@@ -7,6 +7,8 @@ import com.currencyanalyzer.trade.TradeJournalRepository.TradeRecord;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.ta4j.core.BarSeries;
 import org.springframework.stereotype.Service;
 
@@ -38,6 +40,7 @@ public class MasterPipelineService {
         "EUR/USD", "GBP/USD", "USD/JPY", "AUD/USD", "GOLD/USD"
     );
 
+    private static final Logger log = LoggerFactory.getLogger(MasterPipelineService.class);
     private static final int COMPUTE_POOL_THREADS = 2;
     private static final long COMPUTE_TIMEOUT_SECONDS = 30L;
     private static final int FULL_TRACE_CAPTURE_LIMIT = 50_000;
@@ -192,9 +195,7 @@ public class MasterPipelineService {
 
         LocalDate endDate = IncrementalOhlcSyncService.lastCompletedNyTradingDate(clock);
         LocalDate startDate = endDate.minusDays(LIVE_TARGET_LOOKBACK_CALENDAR_DAYS);
-        Map<String, List<FxDailyBar>> alignedBars = ohlcSyncService.ensureSyncedAndEmitAlignedBars(
-            pairs, startDate, endDate
-        );
+        Map<String, List<FxDailyBar>> alignedBars = loadReadOnlyAlignedBars(pairs, startDate, endDate);
 
         List<TradeRecord> openDiaryTrades = username == null || username.isBlank()
             ? List.of()
@@ -203,6 +204,58 @@ public class MasterPipelineService {
         return runOnComputePool(() -> evaluateLiveTargetSheet(
             profile, equity, targetVolDecimal, endDate, pairs, alignedBars, openDiaryTrades
         ));
+    }
+
+    private Map<String, List<FxDailyBar>> loadReadOnlyAlignedBars(
+        List<String> pairs,
+        LocalDate startDate,
+        LocalDate endDate
+    ) {
+        Map<String, List<FxDailyBar>> stored = alignedRepository.emitAlignedBars(pairs, startDate, endDate);
+        boolean needsFetch = pairs.stream()
+            .anyMatch(pair -> stored.getOrDefault(pair, List.of()).size() < 20);
+        if (!needsFetch) {
+            return stored;
+        }
+        PolicyRateResolver resolver = alignedRepository.loadPolicyRateResolver();
+        Map<String, List<FxDailyBar>> merged = new LinkedHashMap<>(stored);
+        for (String pair : pairs) {
+            if (merged.getOrDefault(pair, List.of()).size() >= 20) {
+                continue;
+            }
+            InstrumentSpec spec = InstrumentCatalog.forPair(pair);
+            try {
+                List<OhlcBar> fetched = marketDataService.fetchHistoricalOhlc(pair, LIVE_TARGET_LOOKBACK_CALENDAR_DAYS);
+                List<FxDailyBar> inMemory = new ArrayList<>();
+                for (OhlcBar bar : fetched) {
+                    if (bar == null || bar.date() == null) {
+                        continue;
+                    }
+                    LocalDate date = LocalDate.parse(bar.date().strip());
+                    if (date.isBefore(startDate) || date.isAfter(endDate)) {
+                        continue;
+                    }
+                    inMemory.add(new FxDailyBar(
+                        spec.pair(),
+                        date,
+                        bar.open(),
+                        bar.high(),
+                        bar.low(),
+                        bar.close(),
+                        bar.volume(),
+                        resolver.rateAsOf(spec.baseCurrency(), date),
+                        resolver.rateAsOf(spec.quoteCurrency(), date)
+                    ));
+                }
+                if (inMemory.size() > merged.getOrDefault(pair, List.of()).size()) {
+                    merged.put(pair, List.copyOf(inMemory));
+                }
+            } catch (RuntimeException exception) {
+                String safePair = pair == null ? "" : pair.replace('\r', '_').replace('\n', '_');
+                log.warn("Read-only OHLC fetch failed for live targets ({}): {}", safePair, exception.getMessage());
+            }
+        }
+        return Map.copyOf(merged);
     }
 
     public List<Map<String, Object>> listRecentRuns(String username, int limit) {
