@@ -48,13 +48,13 @@ class TiingoFxClientTests {
 
         assertThat(client.isRunning()).isTrue();
         assertThat(client.isStreaming()).isFalse();
-        assertThat(client.configuredTickers()).containsExactly("eurusd", "usdcny");
+        assertThat(client.configuredTickers()).containsExactly("eurusd", "usdcny", "xauusd");
         assertThat(TiingoFxClient.retryDelayMs(0)).isEqualTo(2_000);
         assertThat(TiingoFxClient.retryDelayMs(-1)).isEqualTo(2_000);
         assertThat(TiingoFxClient.retryDelayMs(3)).isEqualTo(16_000);
         assertThat(TiingoFxClient.retryDelayMs(9)).isEqualTo(30_000);
 
-        TiingoFxClient noFx = new TiingoFxClient(goldOnlyService(), "secret-token");
+        TiingoFxClient noFx = new TiingoFxClient(oilOnlyService(), "secret-token");
         noFx.start();
         assertThat(noFx.configuredTickers()).isEmpty();
         assertThat(noFx.isStreaming()).isFalse();
@@ -377,11 +377,11 @@ class TiingoFxClientTests {
         }
     }
 
-    private static MarketDataService goldOnlyService() {
+    private static MarketDataService oilOnlyService() {
         return new MarketDataService(
             RestClient.builder().build(),
             Clock.systemUTC(),
-            List.of("GOLD/USD"),
+            List.of("WTI/USD"),
             new LiveRateCache(Duration.ofSeconds(60), Ticker.systemTicker())
         );
     }

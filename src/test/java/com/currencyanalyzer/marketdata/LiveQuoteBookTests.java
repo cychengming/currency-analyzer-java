@@ -56,4 +56,46 @@ class LiveQuoteBookTests {
         assertThat(LiveQuoteMath.previousCloseOf(null)).isNaN();
         assertThat(LiveQuoteMath.previousCloseOf(new LiveRate(Double.NaN, 0, 0))).isNaN();
     }
+
+    @Test
+    void preservesPipettePrecisionPerPairAndScopesStreamedProtection() {
+        LiveQuoteBook book = new LiveQuoteBook();
+
+        assertThat(book.applyMid("EUR/USD", 1.10001)).containsExactly("EUR/USD");
+        assertThat(book.applyMid("EUR/USD", 1.10002)).containsExactly("EUR/USD");
+        assertThat(book.applyMid("EUR/USD", 1.100024)).isEmpty();
+        assertThat(book.applyMid("EUR/USD", 1.10003)).containsExactly("EUR/USD");
+        assertThat(book.snapshot().get("EUR/USD")).isEqualTo(new LiveRate(1.10003, 0, 0));
+
+        assertThat(book.applyMid("USD/JPY", 155.421)).containsExactly("USD/JPY");
+        assertThat(book.applyMid("USD/JPY", 155.422)).containsExactly("USD/JPY");
+        assertThat(book.applyMid("USD/JPY", 155.4224)).isEmpty();
+        assertThat(book.snapshot().get("USD/JPY")).isEqualTo(new LiveRate(155.422, 0, 0));
+
+        assertThat(book.applyMid("GOLD/USD", 2650.12)).containsExactly("GOLD/USD");
+        assertThat(book.applyMid("GOLD/USD", 2650.13)).containsExactly("GOLD/USD");
+        assertThat(book.applyMid("GOLD/USD", 2650.134)).isEmpty();
+        assertThat(book.snapshot().get("GOLD/USD")).isEqualTo(new LiveRate(2650.13, 0, 0));
+
+        // SILVER/USD has not been streamed yet, so Yahoo poll updates it even when overwriteFx is false;
+        // EUR/USD has been streamed, so it retains its streamed mid and adopts only previousClose.
+        assertThat(book.applyPolled(Map.of(
+            "EUR/USD", new LiveRate(1.095, 0.005, 0.46),
+            "SILVER/USD", new LiveRate(31.25, 0.25, 0.81)
+        ), false)).containsExactlyInAnyOrder("EUR/USD", "SILVER/USD");
+
+        assertThat(book.snapshot().get("EUR/USD")).isEqualTo(new LiveRate(1.10003, 0.01003, 0.92));
+        assertThat(book.snapshot().get("SILVER/USD")).isEqualTo(new LiveRate(31.25, 0.25, 0.81));
+
+        // Once SILVER/USD receives a streamed mid, 3-decimal precision applies.
+        assertThat(book.applyMid("SILVER/USD", 31.125)).containsExactly("SILVER/USD");
+        assertThat(book.applyMid("SILVER/USD", 31.1254)).isEmpty();
+        assertThat(book.applyMid("SILVER/USD", 31.126)).containsExactly("SILVER/USD");
+        assertThat(book.snapshot().get("SILVER/USD")).isEqualTo(new LiveRate(31.126, 0.126, 0.41));
+
+        // When overwriteFx is true (Tiingo down), Yahoo overwrites EUR/USD and clears streamed status.
+        assertThat(book.applyPolled(Map.of("EUR/USD", new LiveRate(1.096, 0.006, 0.55)), true))
+            .containsExactly("EUR/USD");
+        assertThat(book.snapshot().get("EUR/USD")).isEqualTo(new LiveRate(1.096, 0.006, 0.55));
+    }
 }

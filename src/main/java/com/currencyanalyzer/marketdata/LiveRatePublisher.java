@@ -8,4 +8,7 @@ import java.util.Map;
 public interface LiveRatePublisher {
 
     void publishFresh(long generation, Map<String, LiveRate> snapshot);
+
+    default void updateStreamSource(boolean tiingoActive) {
+    }
 }

@@ -13,6 +13,7 @@ final class LiveQuoteBook {
     private final Object lock = new Object();
     private final Map<String, LiveRate> rates = new LinkedHashMap<>();
     private final Map<String, Double> previousClose = new LinkedHashMap<>();
+    private final Set<String> streamedPairs = new LinkedHashSet<>();
 
     Map<String, LiveRate> snapshot() {
         synchronized (lock) {
@@ -25,7 +26,8 @@ final class LiveQuoteBook {
             if (pair == null || pair.isBlank() || !Double.isFinite(mid) || mid <= 0) {
                 return Set.of();
             }
-            LiveRate next = LiveQuoteMath.fromClose(mid, previousClose.get(pair));
+            streamedPairs.add(pair);
+            LiveRate next = LiveQuoteMath.fromClose(pair, mid, previousClose.get(pair));
             if (next.equals(rates.get(pair))) {
                 return Set.of();
             }
@@ -50,16 +52,19 @@ final class LiveQuoteBook {
                 if (!isFinite(polled)) {
                     continue;
                 }
+                if (overwriteFx) {
+                    streamedPairs.remove(pair);
+                }
                 double close = LiveQuoteMath.previousCloseOf(polled);
                 if (Double.isFinite(close) && close > 0) {
                     previousClose.put(pair, close);
                 }
                 LiveRate current = rates.get(pair);
                 boolean keepStreamedMid = !overwriteFx
-                    && TiingoFxMessages.isFxPair(pair)
+                    && streamedPairs.contains(pair)
                     && current != null;
                 LiveRate next = keepStreamedMid
-                    ? LiveQuoteMath.fromClose(current.rate(), previousClose.get(pair))
+                    ? LiveQuoteMath.fromClose(pair, current.rate(), previousClose.get(pair))
                     : polled;
                 if (!next.equals(current)) {
                     rates.put(pair, next);

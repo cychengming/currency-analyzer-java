@@ -2944,6 +2944,72 @@ body.app-shell-body {
     margin-bottom: 14px;
 }
 
+.mkt-toolbar-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.mkt-live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.78);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.mkt-live-pill-compact {
+    padding: 3px 9px;
+    font-size: 11px;
+}
+
+.mkt-live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.mkt-live-dot-live {
+    background: #34d399;
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.6);
+    animation: mktLivePulse 2s infinite;
+}
+
+.mkt-live-dot-poll {
+    background: #60a5fa;
+}
+
+.mkt-live-dot-reconnecting {
+    background: #fbbf24;
+}
+
+.mkt-live-dot-connecting {
+    background: #94a3b8;
+}
+
+.mkt-live-label {
+    font-weight: 600;
+    color: var(--text);
+}
+
+.mkt-live-time {
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+@keyframes mktLivePulse {
+    0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.6); }
+    70% { box-shadow: 0 0 0 6px rgba(52, 211, 153, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+}
+
 .mkt-cat-pills {
     display: flex;
     flex-wrap: wrap;
@@ -3172,6 +3238,9 @@ body.app-shell-body {
     font-size: 22px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
+    padding: 2px 6px;
+    border-radius: 6px;
+    display: inline-block;
 }
 
 .mkt-stat-label {

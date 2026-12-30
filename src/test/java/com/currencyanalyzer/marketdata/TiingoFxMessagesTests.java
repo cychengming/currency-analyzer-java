@@ -20,6 +20,12 @@ class TiingoFxMessagesTests {
         assertThat(TiingoFxMessages.parseQuote("""
             {"messageType":"A","data":["Q","USD/CNY","2026-12-11",1,7.1,7.2,1,7.3]}
             """)).contains(new TiingoFxMessages.Quote("USD/CNY", 7.2));
+        assertThat(TiingoFxMessages.parseQuote("""
+            {"service":"fx","messageType":"A","data":["Q","xauusd","2026-12-11T00:00:00Z",10,2650.10,2650.25,10,2650.40]}
+            """)).contains(new TiingoFxMessages.Quote("GOLD/USD", 2650.25));
+        assertThat(TiingoFxMessages.parseQuote("""
+            {"service":"fx","messageType":"A","data":["Q","xagusd","2026-12-11T00:00:00Z",10,30.10,30.125,10,30.15]}
+            """)).contains(new TiingoFxMessages.Quote("SILVER/USD", 30.125));
 
         assertThat(TiingoFxMessages.parseQuote("{\"messageType\":\"H\"}")).isEmpty();
         assertThat(TiingoFxMessages.parseQuote("{\"messageType\":\"I\",\"data\":{\"subscriptionId\":1}}")).isEmpty();
@@ -29,8 +35,12 @@ class TiingoFxMessagesTests {
         assertThat(TiingoFxMessages.parseQuote("{\"messageType\":\"A\",\"data\":[\"Q\",\"btcusd\",\"2026-12-11\",1,1,2,1,3]}")).isEmpty();
         assertThat(TiingoFxMessages.parseQuote("not-json")).isEmpty();
         assertThat(TiingoFxMessages.pairFromTicker("eurusd")).isEqualTo("EUR/USD");
+        assertThat(TiingoFxMessages.pairFromTicker("XAU/USD")).isEqualTo("GOLD/USD");
+        assertThat(TiingoFxMessages.pairFromTicker("XAG/USD")).isEqualTo("SILVER/USD");
         assertThat(TiingoFxMessages.toTicker("GBP/USD")).isEqualTo("gbpusd");
-        assertThat(TiingoFxMessages.toTicker("GOLD/USD")).isNull();
+        assertThat(TiingoFxMessages.toTicker("GOLD/USD")).isEqualTo("xauusd");
+        assertThat(TiingoFxMessages.toTicker("SILVER/USD")).isEqualTo("xagusd");
+        assertThat(TiingoFxMessages.toTicker("WTI/USD")).isNull();
         assertThat(TiingoFxMessages.toTicker(null)).isNull();
         assertThat(TiingoFxMessages.pairFromTicker(null)).isNull();
         assertThat(TiingoFxMessages.pairFromTicker("eur usd!")).isNull();

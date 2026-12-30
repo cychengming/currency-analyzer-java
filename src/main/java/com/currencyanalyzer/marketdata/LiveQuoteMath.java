@@ -9,15 +9,35 @@ final class LiveQuoteMath {
     private LiveQuoteMath() {
     }
 
+    static int decimalsForPair(String pair) {
+        if (pair != null) {
+            if (pair.endsWith("/JPY")) {
+                return 3;
+            }
+            if ("GOLD/USD".equals(pair)) {
+                return 2;
+            }
+            if ("SILVER/USD".equals(pair)) {
+                return 3;
+            }
+        }
+        return 5;
+    }
+
     static LiveRate fromClose(double rate, Double previousClose) {
-        double rounded = round4(rate);
+        return fromClose(null, rate, previousClose);
+    }
+
+    static LiveRate fromClose(String pair, double rate, Double previousClose) {
+        int decimals = decimalsForPair(pair);
+        double rounded = round(rate, decimals);
         if (!Double.isFinite(rounded)) {
             return new LiveRate(0, 0, 0);
         }
         if (previousClose == null || !Double.isFinite(previousClose) || previousClose <= 0) {
             return new LiveRate(rounded, 0, 0);
         }
-        double change = round4(rounded - previousClose);
+        double change = round(rounded - previousClose, decimals);
         double percent = round2(change / previousClose * 100.0);
         return new LiveRate(rounded, change, percent);
     }
@@ -29,8 +49,9 @@ final class LiveQuoteMath {
         return rate.rate() - rate.change();
     }
 
-    private static double round4(double value) {
-        return Math.round(value * 10_000.0) / 10_000.0;
+    private static double round(double value, int decimals) {
+        double scale = Math.pow(10.0, decimals);
+        return Math.round(value * scale) / scale;
     }
 
     private static double round2(double value) {

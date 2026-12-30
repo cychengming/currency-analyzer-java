@@ -52,6 +52,7 @@ public class LiveRateBroadcaster implements LiveRatePublisher, UserAlertPush, Di
     private long lastGeneration = Long.MIN_VALUE;
     private Map<String, LiveRate> latestSnapshot = Map.of();
     private Map<String, LiveRate> lastBroadcastSnapshot = Map.of();
+    private volatile String streamSource = "poll";
 
     @Autowired
     public LiveRateBroadcaster() {
@@ -171,6 +172,35 @@ public class LiveRateBroadcaster implements LiveRatePublisher, UserAlertPush, Di
     }
 
     @Override
+    public void updateStreamSource(boolean tiingoActive) {
+        String next = tiingoActive ? "tiingo" : "poll";
+        boolean changed;
+        synchronized (publishLock) {
+            changed = !next.equals(streamSource);
+            if (changed) {
+                streamSource = next;
+            }
+        }
+        if (!changed || clients.isEmpty()) {
+            return;
+        }
+        String json = writeJson(Map.of("type", "status", "source", next));
+        try {
+            dispatchExecutor.execute(() -> broadcastFrame(json));
+        } catch (RuntimeException exception) {
+            log.debug("Failed to schedule live-rate status push");
+        }
+    }
+
+    private void broadcastFrame(String json) {
+        for (Client client : List.copyOf(clients.values())) {
+            if (!client.send(json)) {
+                clients.remove(client.id, client);
+            }
+        }
+    }
+
+    @Override
     public void publishFresh(long generation, Map<String, LiveRate> snapshot) {
         if (snapshot == null) {
             return;
@@ -245,6 +275,7 @@ public class LiveRateBroadcaster implements LiveRatePublisher, UserAlertPush, Di
             body.put("error", error);
             return writeJson(body);
         }
+        body.put("source", streamSource);
         body.put("rates", toQuotes(rates));
         if (!removed.isEmpty()) {
             body.put("removed", List.copyOf(removed));
