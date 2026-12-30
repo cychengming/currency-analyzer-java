@@ -1,8 +1,10 @@
 package com.currencyanalyzer.marketdata;
 
 import com.github.benmanes.caffeine.cache.Ticker;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
@@ -10,8 +12,6 @@ import org.springframework.web.client.RestClient;
 import java.net.InetSocketAddress;
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.ZoneOffset;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -27,6 +27,7 @@ import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class MarketDataServiceTests {
@@ -691,6 +692,95 @@ class MarketDataServiceTests {
 
         assertThat(published).hasSize(2);
         assertThat(published.get(1).get("EUR/USD")).isEqualTo(new LiveRate(1.1, 0.01, 0.92));
+        server.verify();
+    }
+
+    @Test
+    void pausesYahooRequestsDuringRateLimitCooldownAndResumesAfterExpiry() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        // 1st call: Yahoo returns 429; FX falls back to Frankfurter.
+        server.expect(requestTo("https://query1.finance.yahoo.com/v8/finance/chart/EURUSD%3DX?range=5d&interval=1d"))
+            .andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS));
+        server.expect(requestTo("https://api.frankfurter.app/latest?from=USD&to=EUR"))
+            .andRespond(withSuccess("""
+                {"date":"2026-11-19","rates":{"EUR":0.92}}
+                """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.frankfurter.app/2026-11-18?from=USD&to=EUR"))
+            .andRespond(withSuccess("""
+                {"date":"2026-11-18","rates":{"EUR":0.91}}
+                """, MediaType.APPLICATION_JSON));
+        // 2nd call during cooldown: Yahoo is NOT called at all; goes straight to Frankfurter.
+        server.expect(requestTo("https://api.frankfurter.app/latest?from=USD&to=EUR"))
+            .andRespond(withSuccess("""
+                {"date":"2026-11-19","rates":{"EUR":0.92}}
+                """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.frankfurter.app/2026-11-18?from=USD&to=EUR"))
+            .andRespond(withSuccess("""
+                {"date":"2026-11-18","rates":{"EUR":0.91}}
+                """, MediaType.APPLICATION_JSON));
+        // 3rd call after cooldown expires: Yahoo is called again.
+        server.expect(requestTo("https://query1.finance.yahoo.com/v8/finance/chart/EURUSD%3DX?range=5d&interval=1d"))
+            .andRespond(withSuccess("""
+                {
+                  "chart": {
+                    "result": [{
+                      "meta": {
+                        "regularMarketPrice": 1.0950,
+                        "previousClose": 1.0900
+                      }
+                    }]
+                  }
+                }
+                """, MediaType.APPLICATION_JSON));
+
+        AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-12-27T12:00:00Z"));
+        Clock mutableClock = new Clock() {
+            @Override
+            public ZoneOffset getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(java.time.ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now.get();
+            }
+        };
+
+        List<Map<String, LiveRate>> published = new ArrayList<>();
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        MarketDataService service = new MarketDataService(
+            builder.build(),
+            mutableClock,
+            List.of("EUR/USD"),
+            new LiveRateCache(Duration.ofSeconds(60), Ticker.systemTicker()),
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder().build(),
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder().build(),
+            (generation, snapshot) -> published.add(Map.copyOf(snapshot)),
+            3_600_000L,
+            60_000L
+        );
+        service.bindMetrics(new MarketDataMetrics(registry));
+
+        service.refreshPolledQuotes(true);
+        assertThat(service.isYahooRateLimited()).isTrue();
+        assertThat(registry.get("currency_analyzer_market_yahoo_rate_limited_total").tag("endpoint", "live").counter().count())
+            .isEqualTo(1.0);
+
+        // During cooldown: Yahoo is skipped without hitting MockRestServiceServer for Yahoo.
+        now.set(now.get().plusSeconds(30));
+        service.refreshPolledQuotes(true);
+
+        // After cooldown expires: Yahoo is queried again and publishes the updated rate.
+        now.set(now.get().plusSeconds(31));
+        assertThat(service.isYahooRateLimited()).isFalse();
+        service.refreshPolledQuotes(true);
+        assertThat(published.getLast().get("EUR/USD")).isEqualTo(new LiveRate(1.095, 0.005, 0.46));
         server.verify();
     }
 

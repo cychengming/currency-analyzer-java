@@ -1506,12 +1506,23 @@ function liveRateSocketIsOpen() {
     return !!liveRateSocket && liveRateSocket.readyState === WebSocket.OPEN;
 }
 
+function randomUnitFraction() {
+    if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        const buf = new Uint32Array(1);
+        window.crypto.getRandomValues(buf);
+        return buf[0] / 4294967296;
+    }
+    return 0.5;
+}
+
 function scheduleLiveRateSocketRetry() {
     if (liveRateSocketRetryTimer) {
         window.clearTimeout(liveRateSocketRetryTimer);
     }
     const exponent = Math.min(liveRateSocketAttempt, 4);
-    const delay = Math.min(LIVE_RATE_SOCKET_RETRY_MAX_MS, LIVE_RATE_SOCKET_RETRY_MS * (2 ** exponent));
+    const baseDelay = Math.min(LIVE_RATE_SOCKET_RETRY_MAX_MS, LIVE_RATE_SOCKET_RETRY_MS * (2 ** exponent));
+    const jittered = Math.round(baseDelay * (0.7 + randomUnitFraction() * 0.6));
+    const delay = Math.max(500, Math.min(LIVE_RATE_SOCKET_RETRY_MAX_MS, jittered));
     liveRateSocketAttempt += 1;
     liveRateSocketRetryTimer = window.setTimeout(connectLiveRateSocket, delay);
 }

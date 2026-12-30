@@ -145,6 +145,7 @@ app:
     # Concurrent viewers share one upstream fetch. The dashboard does not poll this.
     live-cache-ttl-seconds: ${MARKET_LIVE_CACHE_TTL_SECONDS:60}
     historical-cache-ttl-seconds: ${MARKET_HISTORICAL_CACHE_TTL_SECONDS:300}
+    yahoo-rate-limit-cooldown-ms: ${MARKET_YAHOO_RATE_LIMIT_COOLDOWN_MS:60000}
     ohlc-backfill-days: ${MARKET_OHLC_BACKFILL_DAYS:3650}
     incremental-sync-enabled: ${MARKET_INCREMENTAL_SYNC_ENABLED:true}
   storage:
@@ -165,6 +166,7 @@ app:
     chunk-overlap-tokens: ${RAG_CHUNK_OVERLAP_TOKENS:${RAG_CHUNK_OVERLAP_CHARS:28}}
     max-chunks-per-document: ${RAG_MAX_CHUNKS_PER_DOC:500}
     similarity-threshold: ${RAG_SIMILARITY_THRESHOLD:0.45}
+    stuck-recovery-minutes: ${RAG_STUCK_RECOVERY_MINUTES:10}
   pubsub:
     enabled: ${PUBSUB_ENABLED:false}
     project-id: ${GCP_PROJECT_ID:project-3806d7a4-0bd7-416f-8c4}

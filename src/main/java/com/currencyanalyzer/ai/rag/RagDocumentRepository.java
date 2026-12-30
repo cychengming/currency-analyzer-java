@@ -226,16 +226,18 @@ public class RagDocumentRepository {
         );
     }
 
-    public List<RagDocument> findStuckDocuments() {
+    public List<RagDocument> findStuckDocuments(Instant updatedBefore) {
         return jdbcTemplate.query("""
                 SELECT id, source, filename, title, content_type, size_bytes, sha256,
                        storage_provider, storage_bucket, storage_key, storage_generation,
                        status, chunk_count, error_message, uploaded_by, created_at, updated_at
                 FROM rag_documents
                 WHERE status IN ('PENDING', 'INDEXING')
+                  AND updated_at < ?
                 ORDER BY created_at ASC
                 """,
-            (rs, rowNum) -> mapDocument(rs)
+            (rs, rowNum) -> mapDocument(rs),
+            OffsetDateTime.ofInstant(updatedBefore, ZoneOffset.UTC)
         );
     }
 

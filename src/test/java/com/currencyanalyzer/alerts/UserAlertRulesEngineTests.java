@@ -228,6 +228,7 @@ class UserAlertRulesEngineTests {
         AlertEntry baseRow = new AlertEntry(70L, "GOLD/USD", 1.1, 3650.0, 3690.0, NOW.toString(), false, "cross_above", 3690.0, 3680.0);
         UserAlertEntry userRow = new UserAlertEntry(70L, 42L, ruleId, "Gold Breakout", "GOLD/USD", 1.1, 3650.0, 3690.0, NOW.toString(), false, "cross_above", 3690.0, 3680.0, null);
         when(legacyRepository.findAlertById(70L)).thenReturn(Optional.of(baseRow));
+        when(legacyRepository.markAlertDelivered(70L)).thenReturn(true);
         when(userRuleRepository.findUserAlertById(70L)).thenReturn(Optional.of(userRow));
         when(userRuleRepository.findAlertEmail(42L)).thenReturn("alice@fx.io");
 
@@ -250,6 +251,7 @@ class UserAlertRulesEngineTests {
         AlertEntry inAppOnly = new AlertEntry(71L, "EUR/USD", -0.5, 1.09, 1.084, NOW.toString(), false, "cross_below", 1.084, 1.085);
         UserAlertEntry inAppUserRow = new UserAlertEntry(71L, 42L, ruleId, "EUR Floor", "EUR/USD", -0.5, 1.09, 1.084, NOW.toString(), false, "cross_below", 1.084, 1.085, null);
         when(legacyRepository.findAlertById(71L)).thenReturn(Optional.of(inAppOnly));
+        when(legacyRepository.markAlertDelivered(71L)).thenReturn(true);
         when(userRuleRepository.findUserAlertById(71L)).thenReturn(Optional.of(inAppUserRow));
         DeliveryResult inAppResult = notificationService.deliver(AlertTriggeredEvent.from(inAppUserRow, false));
         assertThat(inAppResult.status()).isEqualTo("delivered");

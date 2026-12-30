@@ -12,6 +12,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClient;
 
 import java.net.InetSocketAddress;
@@ -52,6 +53,7 @@ public class MarketDataService {
     private static final int HISTORICAL_CACHE_MAX_ENTRIES = 200;
     private static final long DEFAULT_HISTORICAL_CACHE_TTL_SECONDS = 300;
     private static final long DEFAULT_FX_BASELINE_REFRESH_MS = 3_600_000L;
+    private static final long DEFAULT_YAHOO_RATE_LIMIT_COOLDOWN_MS = 60_000L;
     private static final String HTTP_USER_AGENT = "Mozilla/5.0 (compatible; CurrencyAnalyzer/1.0)";
     private static final LiveRatePublisher NO_OP_PUBLISHER = (generation, snapshot) -> {
     };
@@ -82,7 +84,10 @@ public class MarketDataService {
     private final AtomicLong publishedGeneration = new AtomicLong();
     private final AtomicBoolean fxStreamActive = new AtomicBoolean();
     private final long fxBaselineRefreshMs;
+    private final long yahooRateLimitCooldownMs;
+    private final AtomicLong yahooCooldownUntilMillis = new AtomicLong(0L);
     private final AtomicReference<Instant> lastFxBaselineRefresh;
+    private volatile MarketDataMetrics metrics = MarketDataMetrics.noop();
     private ApplicationEventPublisher eventPublisher;
 
     @Autowired
@@ -93,6 +98,7 @@ public class MarketDataService {
         @Value("${app.market.live-cache-ttl-seconds:60}") long liveCacheTtlSeconds,
         @Value("${app.market.historical-cache-ttl-seconds:300}") long historicalCacheTtlSeconds,
         @Value("${app.market.fx-baseline-refresh-ms:3600000}") long fxBaselineRefreshMs,
+        @Value("${app.market.yahoo-rate-limit-cooldown-ms:60000}") long yahooRateLimitCooldownMs,
         LiveRatePublisher liveRatePublisher
     ) {
         this(
@@ -103,7 +109,8 @@ public class MarketDataService {
             buildHistoricalCache(historicalCacheTtlSeconds),
             buildOhlcCache(historicalCacheTtlSeconds),
             liveRatePublisher,
-            fxBaselineRefreshMs
+            fxBaselineRefreshMs,
+            yahooRateLimitCooldownMs
         );
     }
 
@@ -122,6 +129,28 @@ public class MarketDataService {
             liveCacheTtlSeconds,
             historicalCacheTtlSeconds,
             DEFAULT_FX_BASELINE_REFRESH_MS,
+            DEFAULT_YAHOO_RATE_LIMIT_COOLDOWN_MS,
+            liveRatePublisher
+        );
+    }
+
+    MarketDataService(
+        RestClient.Builder restClientBuilder,
+        Clock clock,
+        String pairs,
+        long liveCacheTtlSeconds,
+        long historicalCacheTtlSeconds,
+        long fxBaselineRefreshMs,
+        LiveRatePublisher liveRatePublisher
+    ) {
+        this(
+            restClientBuilder,
+            clock,
+            pairs,
+            liveCacheTtlSeconds,
+            historicalCacheTtlSeconds,
+            fxBaselineRefreshMs,
+            DEFAULT_YAHOO_RATE_LIMIT_COOLDOWN_MS,
             liveRatePublisher
         );
     }
@@ -221,6 +250,30 @@ public class MarketDataService {
         LiveRatePublisher liveRatePublisher,
         long fxBaselineRefreshMs
     ) {
+        this(
+            restClient,
+            clock,
+            configuredPairs,
+            liveRateCache,
+            historicalCache,
+            ohlcCache,
+            liveRatePublisher,
+            fxBaselineRefreshMs,
+            DEFAULT_YAHOO_RATE_LIMIT_COOLDOWN_MS
+        );
+    }
+
+    MarketDataService(
+        RestClient restClient,
+        Clock clock,
+        List<String> configuredPairs,
+        LiveRateCache liveRateCache,
+        Cache<HistoricalKey, List<HistoricalPoint>> historicalCache,
+        Cache<HistoricalKey, List<OhlcBar>> ohlcCache,
+        LiveRatePublisher liveRatePublisher,
+        long fxBaselineRefreshMs,
+        long yahooRateLimitCooldownMs
+    ) {
         this.restClient = restClient;
         this.objectMapper = new ObjectMapper();
         this.clock = clock;
@@ -232,12 +285,22 @@ public class MarketDataService {
         this.ohlcCache = ohlcCache;
         this.liveRatePublisher = liveRatePublisher == null ? NO_OP_PUBLISHER : liveRatePublisher;
         this.fxBaselineRefreshMs = Math.max(0L, fxBaselineRefreshMs);
+        this.yahooRateLimitCooldownMs = Math.max(0L, yahooRateLimitCooldownMs);
         this.lastFxBaselineRefresh = new AtomicReference<>(clock.instant());
     }
 
     @Autowired
     public void bindEventPublisher(ApplicationEventPublisher eventPublisher) {
         this.eventPublisher = eventPublisher;
+    }
+
+    @Autowired(required = false)
+    void bindMetrics(MarketDataMetrics metrics) {
+        this.metrics = metrics == null ? MarketDataMetrics.noop() : metrics;
+    }
+
+    boolean isYahooRateLimited() {
+        return yahooRateLimitCooldownMs > 0L && clock.millis() < yahooCooldownUntilMillis.get();
     }
 
     public void setFxStreamActive(boolean active) {
@@ -706,6 +769,9 @@ public class MarketDataService {
     }
 
     private List<OhlcBar> fetchYahooOhlcHistory(String symbol, int days) {
+        if (isYahooRateLimited()) {
+            return List.of();
+        }
         String range = yahooRange(days);
         try {
             JsonNode payload = getJson(
@@ -753,7 +819,7 @@ public class MarketDataService {
             }
             return new ArrayList<>(byDate.values());
         } catch (RuntimeException exception) {
-            log.warn("Unable to fetch Yahoo history for {}: {}", symbol, rootMessage(exception));
+            handleYahooFailure("history", symbol, exception);
             return List.of();
         }
     }
@@ -769,6 +835,9 @@ public class MarketDataService {
     }
 
     private Optional<LiveRate> fetchYahooLiveRate(String symbol) {
+        if (isYahooRateLimited()) {
+            return Optional.empty();
+        }
         try {
             JsonNode payload = getJson(
                 "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=5d&interval=1d",
@@ -792,9 +861,41 @@ public class MarketDataService {
 
             return Optional.of(resolveYahooLiveRate(meta, closes, current));
         } catch (RuntimeException exception) {
-            log.warn("Unable to fetch Yahoo live quote for {}: {}", symbol, rootMessage(exception));
+            handleYahooFailure("live", symbol, exception);
             return Optional.empty();
         }
+    }
+
+    private void handleYahooFailure(String endpoint, String symbol, RuntimeException exception) {
+        if (isTooManyRequests(exception) && yahooRateLimitCooldownMs > 0L) {
+            long now = clock.millis();
+            long until = now + yahooRateLimitCooldownMs;
+            long previous = yahooCooldownUntilMillis.getAndAccumulate(until, Math::max);
+            metrics.recordYahooRateLimited(endpoint);
+            if (previous <= now) {
+                log.warn(
+                    "Yahoo Finance rate-limited ({}) for {}; pausing Yahoo requests for {} ms",
+                    endpoint,
+                    symbol,
+                    yahooRateLimitCooldownMs
+                );
+            } else {
+                log.debug("Yahoo Finance rate-limited ({}) for {} during active cooldown", endpoint, symbol);
+            }
+            return;
+        }
+        log.warn("Unable to fetch Yahoo {} for {}: {}", endpoint, symbol, rootMessage(exception));
+    }
+
+    private static boolean isTooManyRequests(Throwable throwable) {
+        Throwable current = throwable;
+        while (current != null) {
+            if (current instanceof HttpStatusCodeException statusEx && statusEx.getStatusCode().value() == 429) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private static LiveRate resolveYahooLiveRate(JsonNode meta, List<Double> closes, double current) {
