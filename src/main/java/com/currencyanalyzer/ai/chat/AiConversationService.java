@@ -202,9 +202,11 @@ public class AiConversationService {
         if (content.length() > maxInputChars) {
             throw new IllegalArgumentException("message exceeds the maximum length of " + maxInputChars);
         }
-        if (!ownsConversation(username, conversationId)) {
+        Optional<AiConversation> owned = conversationRepository.findOwned(conversationId, username);
+        if (owned.isEmpty()) {
             return false;
         }
+        AiConversation conversation = owned.get();
         if (activeResponses.containsKey(conversationId)) {
             throw new AiResponseInProgressException();
         }
@@ -220,9 +222,15 @@ public class AiConversationService {
             emitter.onCompletion(() -> finishResponse(conversationId, activeResponse));
             emitter.onTimeout(() -> cancelActiveResponse(conversationId, activeResponse));
             emitter.onError(exception -> cancelActiveResponse(conversationId, activeResponse));
-            AssistantModelCatalog.Resolved resolved = resolveConversationModel(conversationId);
+            AssistantModelCatalog.Resolved resolved = modelCatalog.resolveStored(
+                conversation.provider(),
+                conversation.model()
+            );
+            String initialTitle = conversation.title() == null || conversation.title().isBlank()
+                ? AiConversationRepository.titleFrom(content)
+                : conversation.title();
             activeResponse.future = executor.submit(() ->
-                generateResponse(conversationId, activeResponse, userMessage.id(), resolved)
+                generateResponse(conversationId, activeResponse, userMessage.id(), resolved, initialTitle)
             );
             return true;
         } catch (RuntimeException exception) {
@@ -292,13 +300,13 @@ public class AiConversationService {
         UUID conversationId,
         ActiveResponse activeResponse,
         UUID userMessageId,
-        AssistantModelCatalog.Resolved resolved
+        AssistantModelCatalog.Resolved resolved,
+        String title
     ) {
         TurnState turn = new TurnState(activeResponse, System.nanoTime(), resolved.apiModel());
         String outcome = "error";
         ToolUserContext.bind(activeResponse.username);
         try {
-            String title = conversationRepository.findTitle(conversationId);
             sendEvent(activeResponse.emitter, "message_started", Map.of(
                 "user_message_id", userMessageId.toString(),
                 "title", title == null || title.isBlank() ? "New conversation" : title
@@ -310,12 +318,6 @@ public class AiConversationService {
         } finally {
             finalizeTurn(conversationId, activeResponse, turn, outcome);
         }
-    }
-
-    private AssistantModelCatalog.Resolved resolveConversationModel(UUID conversationId) {
-        return conversationRepository.findBinding(conversationId)
-            .map(binding -> modelCatalog.resolveStored(binding.provider(), binding.model()))
-            .orElseGet(modelCatalog::defaultChoice);
     }
 
     private void executeModelTurn(

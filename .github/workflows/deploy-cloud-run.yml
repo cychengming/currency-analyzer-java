@@ -189,7 +189,7 @@ jobs:
             TIINGO_API_KEY=currency-tiingo-api-key:latest
           env_vars: |
             APP_VERSION=${{ steps.release.outputs.version }}
-            DATABASE_URL=jdbc:postgresql:///currency_analyzer?cloudSqlInstance=${{ env.CLOUD_SQL_CONNECTION_NAME }}&socketFactory=com.google.cloud.sql.postgres.SocketFactory
+            DATABASE_URL=jdbc:postgresql:///currency_analyzer?cloudSqlInstance=${{ env.CLOUD_SQL_CONNECTION_NAME }}&socketFactory=com.google.cloud.sql.postgres.SocketFactory&reWriteBatchedInserts=true
             DATABASE_USERNAME=currency
             DATABASE_POOL_SIZE=8
             SESSION_COOKIE_SECURE=true

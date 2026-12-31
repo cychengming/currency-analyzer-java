@@ -8,7 +8,9 @@ import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -40,6 +42,7 @@ class PostgresMigrationAndRagIT {
         .withPassword("test");
 
     private static JdbcTemplate jdbcTemplate;
+    private static TransactionTemplate transactionTemplate;
     private static MigrateResult migrateResult;
 
     @BeforeAll
@@ -55,11 +58,13 @@ class PostgresMigrationAndRagIT {
             .load()
             .migrate();
         jdbcTemplate = new JdbcTemplate(dataSource);
+        transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        transactionTemplate.setReadOnly(true);
     }
 
     @Test
     void appliesAllBaseAndPostgreSqlMigrationsWithExtensionsAndIndexes() {
-        assertTrue(migrateResult.migrationsExecuted >= 11, "Expected all base and PostgreSQL migrations to apply");
+        assertTrue(migrateResult.migrationsExecuted >= 12, "Expected all base and PostgreSQL migrations to apply");
 
         Integer extensionCount = jdbcTemplate.queryForObject(
             "SELECT COUNT(*) FROM pg_extension WHERE extname IN ('vector', 'pg_trgm')",
@@ -76,12 +81,13 @@ class PostgresMigrationAndRagIT {
                   'idx_rag_chunks_embedding_hnsw',
                   'idx_rag_chunks_content_trgm',
                   'idx_rag_chunks_heading_trgm',
-                  'idx_rag_documents_title_trgm'
+                  'idx_rag_documents_title_trgm',
+                  'idx_alerts_user_unread'
               )
             """,
             String.class
         );
-        assertEquals(4, indexes.size(), () -> "Expected HNSW and GIN trigram indexes, found: " + indexes);
+        assertEquals(5, indexes.size(), () -> "Expected HNSW, GIN trigram, and unread alerts partial indexes, found: " + indexes);
     }
 
     @Test
@@ -169,6 +175,74 @@ class PostgresMigrationAndRagIT {
             docId
         );
         assertEquals(0, remainingChunks, "ON DELETE CASCADE must remove all chunks for deleted document");
+    }
+
+    @Test
+    void lexicalTrigramQueryUsesGinBitmapIndexScanOnPostgres() {
+        RagDocumentRepository repository = new RagDocumentRepository(jdbcTemplate);
+        UUID fillerDocId = UUID.randomUUID();
+        UUID targetDocId = UUID.randomUUID();
+        Instant now = Instant.parse("2026-12-02T12:00:00Z");
+
+        repository.insert(new RagDocument(
+            fillerDocId, "upload", "macro-noise.md", "General Macroeconomic Archive", "text/markdown",
+            65536L, "sha-noise-1", "gcs", "fx-knowledge", "knowledge/macro-noise.md", "gen-1",
+            RagDocument.STATUS_PENDING, 0, null, "admin", now, now
+        ));
+        java.util.List<RagDocumentRepository.ChunkRecord> noiseChunks = new java.util.ArrayList<>(400);
+        String fillerBody = "Central bank liquidity operations, bond auctions, and sovereign yield curve "
+            + "discussions across G10 sovereign issuers require careful duration accounting and settlement tracking ";
+        for (int i = 0; i < 400; i++) {
+            noiseChunks.add(new RagDocumentRepository.ChunkRecord(
+                i,
+                "Archive Section " + i,
+                fillerBody + "observation index " + i + " without position sizing terminology.",
+                null
+            ));
+        }
+        assertTrue(repository.replaceChunks(fillerDocId, "sha-noise-1", "General Macroeconomic Archive", noiseChunks, now));
+
+        repository.insert(new RagDocument(
+            targetDocId, "upload", "kelly-target.md", "Kelly Criterion Sizing Guide", "text/markdown",
+            512L, "sha-target-1", "gcs", "fx-knowledge", "knowledge/kelly-target.md", "gen-1",
+            RagDocument.STATUS_PENDING, 0, null, "admin", now, now
+        ));
+        assertTrue(repository.replaceChunks(
+            targetDocId,
+            "sha-target-1",
+            "Kelly Criterion Sizing Guide",
+            List.of(new RagDocumentRepository.ChunkRecord(
+                0, "Half-Kelly", "Apply fractional kelly sizing with volatility caps.", null
+            )),
+            now
+        ));
+
+        jdbcTemplate.execute("ANALYZE rag_chunks");
+        jdbcTemplate.execute("ANALYZE rag_documents");
+
+        List<String> patterns = RagDocumentRepository.collectLexicalPatterns("kelly sizing", List.of("kelly", "sizing"));
+        String sql = RagDocumentRepository.buildPgTrgmLexicalSql(patterns.size());
+        Object[] params = RagDocumentRepository.buildPgTrgmLexicalParams("kelly sizing", patterns, 10);
+
+        String explainPlan = transactionTemplate.execute(status -> {
+            jdbcTemplate.execute("SET LOCAL pg_trgm.word_similarity_threshold = 0.15");
+            List<String> lines = jdbcTemplate.queryForList("EXPLAIN (FORMAT TEXT) " + sql, String.class, params);
+            return String.join("\n", lines);
+        });
+
+        assertTrue(
+            explainPlan != null && explainPlan.contains("Bitmap Index Scan"),
+            () -> "Expected PostgreSQL query planner to use Bitmap Index Scan with GIN trgm indexes, got:\n" + explainPlan
+        );
+        assertTrue(
+            explainPlan.contains("idx_rag_chunks_content_trgm")
+                || explainPlan.contains("idx_rag_chunks_heading_trgm")
+                || explainPlan.contains("idx_rag_documents_title_trgm"),
+            () -> "Expected trigram GIN index name in EXPLAIN output, got:\n" + explainPlan
+        );
+
+        repository.deleteById(fillerDocId);
+        repository.deleteById(targetDocId);
     }
 
     private static float[] basisVector(int activeIndex) {

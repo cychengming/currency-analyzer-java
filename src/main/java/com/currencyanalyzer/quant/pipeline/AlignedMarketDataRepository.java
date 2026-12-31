@@ -1,7 +1,13 @@
 package com.currencyanalyzer.quant.pipeline;
 
 import com.currencyanalyzer.marketdata.OhlcBar;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Ticker;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -9,16 +15,22 @@ import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -28,10 +40,49 @@ import java.util.UUID;
 @Repository
 public class AlignedMarketDataRepository {
 
-    private final JdbcTemplate jdbcTemplate;
+    private static final int JDBC_BATCH_SIZE = 500;
+    private static final String POLICY_RATE_CACHE_KEY = "default";
+    private static final Duration POLICY_RATE_CACHE_TTL = Duration.ofMinutes(5);
+    private static final String UPDATE_OHLC_SQL = """
+            UPDATE ohlc_history
+            SET open_price = ?, high_price = ?, low_price = ?, close_price = ?,
+                volume = ?, source = ?, fetched_at = ?
+            WHERE pair = ? AND bar_date = ?
+            """;
+    private static final String INSERT_OHLC_SQL = """
+            INSERT INTO ohlc_history (
+                pair, bar_date, open_price, high_price, low_price, close_price,
+                volume, source, fetched_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+    private static final String UPDATE_POLICY_RATE_SQL = """
+            UPDATE policy_rate_history
+            SET annual_rate_pct = ?, source = ?, fetched_at = ?
+            WHERE currency = ? AND effective_date = ?
+            """;
+    private static final String INSERT_POLICY_RATE_SQL = """
+            INSERT INTO policy_rate_history (
+                currency, effective_date, annual_rate_pct, source, fetched_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """;
 
+    private final JdbcTemplate jdbcTemplate;
+    private final NamedParameterJdbcTemplate namedParameterJdbcTemplate;
+    private final Cache<String, PolicyRateResolver> policyRateResolverCache;
+
+    @Autowired
     public AlignedMarketDataRepository(JdbcTemplate jdbcTemplate) {
+        this(jdbcTemplate, POLICY_RATE_CACHE_TTL, Ticker.systemTicker());
+    }
+
+    AlignedMarketDataRepository(JdbcTemplate jdbcTemplate, Duration policyRateCacheTtl, Ticker ticker) {
         this.jdbcTemplate = jdbcTemplate;
+        this.namedParameterJdbcTemplate = new NamedParameterJdbcTemplate(jdbcTemplate);
+        this.policyRateResolverCache = Caffeine.newBuilder()
+            .maximumSize(1)
+            .expireAfterWrite(policyRateCacheTtl)
+            .ticker(ticker)
+            .build();
     }
 
     @Transactional
@@ -42,37 +93,60 @@ public class AlignedMarketDataRepository {
         String normalizedPair = pair.strip().toUpperCase(Locale.ROOT);
         String resolvedSource = (source == null || source.isBlank()) ? "YAHOO" : source.strip();
         OffsetDateTime timestamp = OffsetDateTime.ofInstant(fetchedAt, ZoneOffset.UTC);
-        int written = 0;
+        Map<LocalDate, OhlcBar> validBars = new LinkedHashMap<>();
+        LocalDate minDate = null;
+        LocalDate maxDate = null;
 
         for (OhlcBar bar : bars) {
             if (bar == null || bar.date() == null || !isValidBar(bar)) {
                 continue;
             }
             LocalDate barDate = LocalDate.parse(bar.date().strip());
+            validBars.put(barDate, bar);
+            if (minDate == null || barDate.isBefore(minDate)) {
+                minDate = barDate;
+            }
+            if (maxDate == null || barDate.isAfter(maxDate)) {
+                maxDate = barDate;
+            }
+        }
+        if (validBars.isEmpty()) {
+            return 0;
+        }
+
+        Set<LocalDate> existingDates = new HashSet<>(jdbcTemplate.query(
+            """
+            SELECT bar_date
+            FROM ohlc_history
+            WHERE pair = ? AND bar_date >= ? AND bar_date <= ?
+            """,
+            (rs, rowNum) -> rs.getDate("bar_date").toLocalDate(),
+            normalizedPair,
+            Date.valueOf(minDate),
+            Date.valueOf(maxDate)
+        ));
+
+        List<Object[]> updateBatch = new ArrayList<>();
+        List<Object[]> insertBatch = new ArrayList<>();
+        for (Map.Entry<LocalDate, OhlcBar> entry : validBars.entrySet()) {
+            LocalDate barDate = entry.getKey();
+            OhlcBar bar = entry.getValue();
             Date sqlDate = Date.valueOf(barDate);
-            int updated = jdbcTemplate.update("""
-                    UPDATE ohlc_history
-                    SET open_price = ?, high_price = ?, low_price = ?, close_price = ?,
-                        volume = ?, source = ?, fetched_at = ?
-                    WHERE pair = ? AND bar_date = ?
-                    """,
-                bar.open(), bar.high(), bar.low(), bar.close(), bar.volume(),
-                resolvedSource, timestamp, normalizedPair, sqlDate
-            );
-            if (updated == 0) {
-                jdbcTemplate.update("""
-                        INSERT INTO ohlc_history (
-                            pair, bar_date, open_price, high_price, low_price, close_price,
-                            volume, source, fetched_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
+            if (existingDates.contains(barDate)) {
+                updateBatch.add(new Object[] {
+                    bar.open(), bar.high(), bar.low(), bar.close(), bar.volume(),
+                    resolvedSource, timestamp, normalizedPair, sqlDate
+                });
+            } else {
+                insertBatch.add(new Object[] {
                     normalizedPair, sqlDate, bar.open(), bar.high(), bar.low(), bar.close(),
                     bar.volume(), resolvedSource, timestamp
-                );
+                });
             }
-            written++;
         }
-        return written;
+        executeBatch(UPDATE_OHLC_SQL, updateBatch);
+        executeBatch(INSERT_OHLC_SQL, insertBatch);
+        return validBars.size();
     }
 
     @Transactional
@@ -81,7 +155,8 @@ public class AlignedMarketDataRepository {
             return 0;
         }
         OffsetDateTime timestamp = OffsetDateTime.ofInstant(fetchedAt, ZoneOffset.UTC);
-        int written = 0;
+        Map<PolicyRateKey, NormalizedPolicyRate> validEntries = new LinkedHashMap<>();
+        Set<String> currencies = new LinkedHashSet<>();
 
         for (PolicyRateEntry entry : entries) {
             if (entry == null || entry.currency() == null || entry.effectiveDate() == null
@@ -90,26 +165,46 @@ public class AlignedMarketDataRepository {
             }
             String currency = entry.currency().strip().toUpperCase(Locale.ROOT);
             String source = (entry.source() == null || entry.source().isBlank()) ? "MANUAL" : entry.source().strip();
-            Date sqlDate = Date.valueOf(entry.effectiveDate());
-            int updated = jdbcTemplate.update("""
-                    UPDATE policy_rate_history
-                    SET annual_rate_pct = ?, source = ?, fetched_at = ?
-                    WHERE currency = ? AND effective_date = ?
-                    """,
-                entry.annualRatePct(), source, timestamp, currency, sqlDate
-            );
-            if (updated == 0) {
-                jdbcTemplate.update("""
-                        INSERT INTO policy_rate_history (
-                            currency, effective_date, annual_rate_pct, source, fetched_at
-                        ) VALUES (?, ?, ?, ?, ?)
-                        """,
-                    currency, sqlDate, entry.annualRatePct(), source, timestamp
-                );
-            }
-            written++;
+            PolicyRateKey key = new PolicyRateKey(currency, entry.effectiveDate());
+            validEntries.put(key, new NormalizedPolicyRate(currency, entry.effectiveDate(), entry.annualRatePct(), source));
+            currencies.add(currency);
         }
-        return written;
+        if (validEntries.isEmpty()) {
+            return 0;
+        }
+
+        Set<PolicyRateKey> existingKeys = new HashSet<>(namedParameterJdbcTemplate.query(
+            """
+            SELECT currency, effective_date
+            FROM policy_rate_history
+            WHERE currency IN (:currencies)
+            """,
+            new MapSqlParameterSource("currencies", List.copyOf(currencies)),
+            (rs, rowNum) -> new PolicyRateKey(
+                rs.getString("currency").strip().toUpperCase(Locale.ROOT),
+                rs.getDate("effective_date").toLocalDate()
+            )
+        ));
+
+        List<Object[]> updateBatch = new ArrayList<>();
+        List<Object[]> insertBatch = new ArrayList<>();
+        for (Map.Entry<PolicyRateKey, NormalizedPolicyRate> entry : validEntries.entrySet()) {
+            NormalizedPolicyRate rate = entry.getValue();
+            Date sqlDate = Date.valueOf(rate.effectiveDate());
+            if (existingKeys.contains(entry.getKey())) {
+                updateBatch.add(new Object[] {
+                    rate.annualRatePct(), rate.source(), timestamp, rate.currency(), sqlDate
+                });
+            } else {
+                insertBatch.add(new Object[] {
+                    rate.currency(), sqlDate, rate.annualRatePct(), rate.source(), timestamp
+                });
+            }
+        }
+        executeBatch(UPDATE_POLICY_RATE_SQL, updateBatch);
+        executeBatch(INSERT_POLICY_RATE_SQL, insertBatch);
+        policyRateResolverCache.invalidateAll();
+        return validEntries.size();
     }
 
     @Transactional
@@ -137,9 +232,37 @@ public class AlignedMarketDataRepository {
     }
 
     public PolicyRateResolver loadPolicyRateResolver() {
+        return policyRateResolverCache.get(POLICY_RATE_CACHE_KEY, ignored -> buildPolicyRateResolver());
+    }
+
+    private PolicyRateResolver buildPolicyRateResolver() {
         List<PolicyRateEntry> combined = new ArrayList<>(PolicyRateResolver.loadClasspathSeed());
         combined.addAll(findAllPolicyRates());
         return PolicyRateResolver.fromEntries(combined);
+    }
+
+    public Map<String, LocalDate> findLatestOhlcDates(Collection<String> pairs) {
+        List<String> normalizedPairs = normalizePairs(pairs);
+        if (normalizedPairs.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, LocalDate> latestByPair = new LinkedHashMap<>();
+        namedParameterJdbcTemplate.query(
+            """
+            SELECT pair, MAX(bar_date) AS latest_date
+            FROM ohlc_history
+            WHERE pair IN (:pairs)
+            GROUP BY pair
+            """,
+            new MapSqlParameterSource("pairs", normalizedPairs),
+            rs -> {
+                Date maxDate = rs.getDate("latest_date");
+                if (maxDate != null) {
+                    latestByPair.put(rs.getString("pair"), maxDate.toLocalDate());
+                }
+            }
+        );
+        return Map.copyOf(latestByPair);
     }
 
     public Optional<LocalDate> findLatestOhlcDate(String pair) {
@@ -166,6 +289,43 @@ public class AlignedMarketDataRepository {
             normalizedPair
         );
         return count == null ? 0L : count;
+    }
+
+    public Map<String, List<OhlcBar>> findOhlcBarsForPairs(
+        Collection<String> pairs,
+        LocalDate startDate,
+        LocalDate endDate
+    ) {
+        if (startDate == null || endDate == null) {
+            return Map.of();
+        }
+        List<String> normalizedPairs = normalizePairs(pairs);
+        if (normalizedPairs.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<OhlcBar>> barsByPair = new HashMap<>();
+        namedParameterJdbcTemplate.query(
+            """
+            SELECT pair, bar_date, open_price, high_price, low_price, close_price, volume
+            FROM ohlc_history
+            WHERE pair IN (:pairs) AND bar_date >= :startDate AND bar_date <= :endDate
+            ORDER BY pair ASC, bar_date ASC
+            """,
+            new MapSqlParameterSource()
+                .addValue("pairs", normalizedPairs)
+                .addValue("startDate", Date.valueOf(startDate))
+                .addValue("endDate", Date.valueOf(endDate)),
+            rs -> {
+                String pair = rs.getString("pair");
+                barsByPair.computeIfAbsent(pair, ignored -> new ArrayList<>())
+                    .add(mapOhlcBar(rs));
+            }
+        );
+        Map<String, List<OhlcBar>> immutable = new LinkedHashMap<>();
+        for (Map.Entry<String, List<OhlcBar>> entry : barsByPair.entrySet()) {
+            immutable.put(entry.getKey(), List.copyOf(entry.getValue()));
+        }
+        return Map.copyOf(immutable);
     }
 
     public List<OhlcBar> findOhlcBars(String pair, LocalDate startDate, LocalDate endDate) {
@@ -197,15 +357,26 @@ public class AlignedMarketDataRepository {
         if (pairs == null || pairs.isEmpty() || startDate == null || endDate == null) {
             return Map.of();
         }
-        PolicyRateResolver resolver = loadPolicyRateResolver();
-        Map<String, List<FxDailyBar>> result = new LinkedHashMap<>();
-
+        List<InstrumentSpec> specs = new ArrayList<>(pairs.size());
+        Set<String> resolvedPairs = new LinkedHashSet<>();
         for (String rawPair : pairs) {
             if (rawPair == null || rawPair.isBlank()) {
                 continue;
             }
             InstrumentSpec spec = InstrumentCatalog.forPair(rawPair);
-            List<OhlcBar> ohlcBars = findOhlcBars(spec.pair(), startDate, endDate);
+            specs.add(spec);
+            resolvedPairs.add(spec.pair());
+        }
+        if (specs.isEmpty()) {
+            return Map.of();
+        }
+
+        PolicyRateResolver resolver = loadPolicyRateResolver();
+        Map<String, List<OhlcBar>> barsByPair = findOhlcBarsForPairs(resolvedPairs, startDate, endDate);
+        Map<String, List<FxDailyBar>> result = new LinkedHashMap<>();
+
+        for (InstrumentSpec spec : specs) {
+            List<OhlcBar> ohlcBars = barsByPair.getOrDefault(spec.pair(), List.of());
             List<FxDailyBar> aligned = new ArrayList<>(ohlcBars.size());
             for (OhlcBar bar : ohlcBars) {
                 LocalDate date = LocalDate.parse(bar.date());
@@ -281,6 +452,29 @@ public class AlignedMarketDataRepository {
         );
     }
 
+    private void executeBatch(String sql, List<Object[]> rows) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        for (int start = 0; start < rows.size(); start += JDBC_BATCH_SIZE) {
+            int end = Math.min(rows.size(), start + JDBC_BATCH_SIZE);
+            jdbcTemplate.batchUpdate(sql, rows.subList(start, end));
+        }
+    }
+
+    private static List<String> normalizePairs(Collection<String> pairs) {
+        if (pairs == null || pairs.isEmpty()) {
+            return List.of();
+        }
+        Set<String> normalized = new LinkedHashSet<>();
+        for (String rawPair : pairs) {
+            if (rawPair != null && !rawPair.isBlank()) {
+                normalized.add(rawPair.strip().toUpperCase(Locale.ROOT));
+            }
+        }
+        return List.copyOf(normalized);
+    }
+
     private static OhlcBar mapOhlcBar(ResultSet rs) throws SQLException {
         return new OhlcBar(
             rs.getDate("bar_date").toLocalDate().toString(),
@@ -299,6 +493,17 @@ public class AlignedMarketDataRepository {
             && Double.isFinite(bar.close()) && bar.close() > 0
             && bar.high() >= bar.low()
             && Double.isFinite(bar.volume()) && bar.volume() >= 0;
+    }
+
+    private record PolicyRateKey(String currency, LocalDate effectiveDate) {
+    }
+
+    private record NormalizedPolicyRate(
+        String currency,
+        LocalDate effectiveDate,
+        double annualRatePct,
+        String source
+    ) {
     }
 
     public record PipelineRunRecord(

@@ -1,24 +1,44 @@
 package com.currencyanalyzer.auth;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Ticker;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 @Repository
 public class UserRepository {
 
+    private static final int USERNAME_CACHE_MAX_SIZE = 2_000;
+    private static final Duration USERNAME_CACHE_TTL = Duration.ofSeconds(10);
+
     private final JdbcClient jdbcClient;
     private final Clock clock;
+    private final Cache<String, UserAccount> usernameCache;
 
+    @Autowired
     public UserRepository(JdbcClient jdbcClient, Clock clock) {
+        this(jdbcClient, clock, USERNAME_CACHE_TTL, Ticker.systemTicker());
+    }
+
+    UserRepository(JdbcClient jdbcClient, Clock clock, Duration cacheTtl, Ticker ticker) {
         this.jdbcClient = jdbcClient;
         this.clock = clock;
+        this.usernameCache = Caffeine.newBuilder()
+            .maximumSize(USERNAME_CACHE_MAX_SIZE)
+            .expireAfterWrite(cacheTtl)
+            .ticker(ticker)
+            .build();
     }
 
     public Optional<UserAccount> findOldest() {
@@ -36,16 +56,24 @@ public class UserRepository {
         if (username == null || username.isBlank()) {
             return Optional.empty();
         }
-        return jdbcClient.sql("""
+        String normalized = username.trim();
+        String cacheKey = normalized.toLowerCase(Locale.ROOT);
+        UserAccount cached = usernameCache.getIfPresent(cacheKey);
+        if (cached != null) {
+            return Optional.of(cached);
+        }
+        Optional<UserAccount> loaded = jdbcClient.sql("""
                 SELECT id, username, password, role, status, display_name, created_at, last_login_at
                 FROM users
                 WHERE LOWER(username) = LOWER(:username)
                 ORDER BY id ASC
                 LIMIT 1
                 """)
-            .param("username", username.trim())
+            .param("username", normalized)
             .query((rs, rowNum) -> mapAccount(rs))
             .optional();
+        loaded.ifPresent(account -> usernameCache.put(cacheKey, account));
+        return loaded;
     }
 
     public Optional<UserAccount> findById(long id) {
@@ -115,6 +143,7 @@ public class UserRepository {
             .param("createdAt", OffsetDateTime.now(clock))
             .update();
 
+        usernameCache.invalidate(username.trim().toLowerCase(Locale.ROOT));
         return findByUsername(username)
             .orElseThrow(() -> new IllegalStateException("Registered user could not be loaded"));
     }
@@ -130,6 +159,7 @@ public class UserRepository {
             .param("displayName", displayName == null || displayName.isBlank() ? null : displayName.trim())
             .param("id", userId)
             .update();
+        usernameCache.invalidateAll();
     }
 
     public void recordLastLogin(long userId) {
@@ -139,6 +169,7 @@ public class UserRepository {
             .param("lastLoginAt", OffsetDateTime.now(clock))
             .param("id", userId)
             .update();
+        usernameCache.invalidateAll();
     }
 
     public void updatePasswordHash(long userId, String passwordHash) {
@@ -148,6 +179,7 @@ public class UserRepository {
             .param("password", passwordHash)
             .param("id", userId)
             .update();
+        usernameCache.invalidateAll();
     }
 
     private static UserAccount mapAccount(ResultSet rs) throws SQLException {

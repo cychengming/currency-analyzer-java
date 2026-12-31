@@ -9,6 +9,8 @@ import org.springframework.ai.embedding.EmbeddingModel;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -263,6 +265,47 @@ class RagChunkRetrieverTests {
             assertTrue(retriever.search("no-match", 3).isEmpty());
             assertEquals(1.0, meterRegistry.get("currency_analyzer_rag_embedding_total").tag("outcome", "error").counter().count());
             assertEquals(1.0, meterRegistry.get("currency_analyzer_rag_empty_total").tag("mode", "empty").counter().count());
+        } finally {
+            retriever.shutdown();
+        }
+    }
+
+    @Test
+    void runsVectorAndLexicalSearchesConcurrentlyAndDegradesGracefullyOnLexicalFailure() {
+        RagDocumentRepository repository = mock(RagDocumentRepository.class);
+        EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
+        UUID docId = UUID.randomUUID();
+        CountDownLatch bothStarted = new CountDownLatch(2);
+
+        when(repository.isPgVectorAvailable()).thenReturn(true);
+        when(embeddingModel.embed("carry strategy")).thenAnswer(invocation -> {
+            bothStarted.countDown();
+            assertTrue(
+                bothStarted.await(3, TimeUnit.SECONDS),
+                "vector and lexical search must execute concurrently without waiting on each other"
+            );
+            return new float[] {0.9f, 0.1f};
+        });
+        when(repository.searchByVector(any(float[].class), anyDouble(), anyInt())).thenReturn(List.of(
+            new RagChunk.RagSearchHit(
+                docId, "FX Carry", "carry.md", "upload", 0, "Rules",
+                "Long high-yielding G10 currencies against low-yielding funding currencies with volatility targeting.", 0.78
+            )
+        ));
+        when(repository.searchLexicalCandidates(anyString(), anyList(), anyInt())).thenAnswer(invocation -> {
+            bothStarted.countDown();
+            assertTrue(
+                bothStarted.await(3, TimeUnit.SECONDS),
+                "lexical search must run concurrently alongside embedding/vector search"
+            );
+            throw new IllegalStateException("transient lexical timeout");
+        });
+
+        RagChunkRetriever retriever = new RagChunkRetriever(repository, embeddingModel, 0.45);
+        try {
+            List<RagChunk.RagSearchHit> hits = retriever.search("carry strategy", 3);
+            assertEquals(1, hits.size());
+            assertEquals(docId, hits.getFirst().documentId());
         } finally {
             retriever.shutdown();
         }

@@ -71,28 +71,49 @@ public class AiUsageService {
     }
 
     public void ensureWithinDailyLimit(String username, int inFlightUserRequests) {
-        Instant since = startOfUtcDay();
-        if (dailyGlobalCostLimitUsd.signum() > 0) {
-            BigDecimal globalCost = usageRepository.globalCostSince(since);
-            if (globalCost.compareTo(dailyGlobalCostLimitUsd) >= 0) {
-                aiMetrics.recordRateLimited("global_cost");
-                throw new AiUsageLimitException("Global daily AI cost budget reached");
-            }
+        boolean checkGlobal = dailyGlobalCostLimitUsd.signum() > 0;
+        boolean checkUser = dailyRequestLimit > 0 || dailyTokenLimit > 0 || dailyUserCostLimitUsd.signum() > 0;
+        if (!checkGlobal && !checkUser) {
+            return;
         }
-        if (dailyRequestLimit <= 0 && dailyTokenLimit <= 0 && dailyUserCostLimitUsd.signum() <= 0) {
+        Instant since = startOfUtcDay();
+        if (checkGlobal && checkUser) {
+            AiUsageRepository.DailyUsageSnapshot snapshot = usageRepository.usageSnapshotSince(username, since);
+            checkGlobalBudget(snapshot.globalCostUsd());
+            checkUserBudgets(snapshot.userRequests(), snapshot.userTokens(), snapshot.userCostUsd(), inFlightUserRequests);
+            return;
+        }
+        if (checkGlobal) {
+            checkGlobalBudget(usageRepository.globalCostSince(since));
             return;
         }
         AiUsageRepository.UsageTotals totals = usageRepository.totalsSince(username, since);
-        int effectiveRequests = totals.requests() + Math.max(0, inFlightUserRequests);
+        checkUserBudgets(totals.requests(), totals.tokens(), totals.costUsd(), inFlightUserRequests);
+    }
+
+    private void checkGlobalBudget(BigDecimal globalCost) {
+        if (globalCost.compareTo(dailyGlobalCostLimitUsd) >= 0) {
+            aiMetrics.recordRateLimited("global_cost");
+            throw new AiUsageLimitException("Global daily AI cost budget reached");
+        }
+    }
+
+    private void checkUserBudgets(
+        int recordedRequests,
+        int recordedTokens,
+        BigDecimal recordedCostUsd,
+        int inFlightUserRequests
+    ) {
+        int effectiveRequests = recordedRequests + Math.max(0, inFlightUserRequests);
         if (dailyRequestLimit > 0 && effectiveRequests >= dailyRequestLimit) {
             aiMetrics.recordRateLimited("user_requests");
             throw new AiUsageLimitException("Daily AI request limit reached");
         }
-        if (dailyTokenLimit > 0 && totals.tokens() >= dailyTokenLimit) {
+        if (dailyTokenLimit > 0 && recordedTokens >= dailyTokenLimit) {
             aiMetrics.recordRateLimited("user_tokens");
             throw new AiUsageLimitException("Daily AI token limit reached");
         }
-        if (dailyUserCostLimitUsd.signum() > 0 && totals.costUsd().compareTo(dailyUserCostLimitUsd) >= 0) {
+        if (dailyUserCostLimitUsd.signum() > 0 && recordedCostUsd.compareTo(dailyUserCostLimitUsd) >= 0) {
             aiMetrics.recordRateLimited("user_cost");
             throw new AiUsageLimitException("Daily AI cost limit reached");
         }

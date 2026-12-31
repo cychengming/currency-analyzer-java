@@ -128,6 +128,39 @@ class AlignedMarketDataStoreTests {
             assertThat(repo.upsertPolicyRates(List.of(new PolicyRateEntry("USD", LocalDate.of(2026, 6, 1), 3.80, "")), FIXED_CLOCK.instant())).isEqualTo(1);
             assertThat(repo.findOhlcBars("", LocalDate.of(2024, 1, 1), LocalDate.of(2024, 12, 31))).isEmpty();
             assertThat(repo.emitAlignedBars(List.of(), LocalDate.of(2024, 1, 1), LocalDate.of(2024, 12, 31))).isEmpty();
+
+            // Multi-pair batch helpers & static classpath seed caching
+            assertThat(PolicyRateResolver.loadClasspathSeed()).isSameAs(PolicyRateResolver.loadClasspathSeed());
+            repo.upsertOhlcBars(
+                "EUR/USD",
+                "YAHOO",
+                List.of(new OhlcBar("2024-07-31", 1.08, 1.09, 1.075, 1.085, 900.0)),
+                FIXED_CLOCK.instant()
+            );
+            Map<String, LocalDate> latestDates = repo.findLatestOhlcDates(List.of("usd/jpy", "EUR/USD", " "));
+            assertThat(latestDates).containsEntry("USD/JPY", LocalDate.of(2024, 7, 31));
+            assertThat(latestDates).containsEntry("EUR/USD", LocalDate.of(2024, 7, 31));
+            assertThat(repo.findLatestOhlcDates(List.of(" "))).isEmpty();
+
+            Map<String, List<OhlcBar>> batchBars = repo.findOhlcBarsForPairs(
+                List.of("USD/JPY", "EUR/USD"),
+                LocalDate.of(2024, 7, 30),
+                LocalDate.of(2024, 7, 31)
+            );
+            assertThat(batchBars.get("USD/JPY")).hasSize(2);
+            assertThat(batchBars.get("EUR/USD")).hasSize(1);
+            assertThat(repo.findOhlcBarsForPairs(List.of(), LocalDate.of(2024, 7, 30), LocalDate.of(2024, 7, 31))).isEmpty();
+
+            // PolicyRateResolver cache reuses instance and invalidates immediately on upsertPolicyRates
+            PolicyRateResolver cachedBefore = repo.loadPolicyRateResolver();
+            assertThat(repo.loadPolicyRateResolver()).isSameAs(cachedBefore);
+            repo.upsertPolicyRates(
+                List.of(new PolicyRateEntry("USD", LocalDate.of(2026, 7, 1), 3.60, "MANUAL")),
+                FIXED_CLOCK.instant()
+            );
+            PolicyRateResolver refreshedAfter = repo.loadPolicyRateResolver();
+            assertThat(refreshedAfter).isNotSameAs(cachedBefore);
+            assertThat(refreshedAfter.rateAsOf("USD", LocalDate.of(2026, 7, 15))).isEqualTo(3.60);
         } finally {
             dataSource.destroy();
         }

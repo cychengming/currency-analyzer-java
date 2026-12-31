@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -73,9 +73,24 @@ class RagDocumentRepositoryTests {
             ),
             Instant.parse("2026-11-22T12:00:00Z")
         ));
-        verify(jdbcTemplate).update(
+        verify(jdbcTemplate).batchUpdate(
             contains("CAST(? AS vector)"),
-            any(), eq(docId), eq(0), eq("Intro"), eq("Body content"), eq(12), eq("[0.1,0.2]"), any()
+            argThat((List<Object[]> batch) -> batch.size() == 1
+                && docId.equals(batch.getFirst()[1])
+                && Integer.valueOf(0).equals(batch.getFirst()[2])
+                && "Intro".equals(batch.getFirst()[3])
+                && "Body content".equals(batch.getFirst()[4])
+                && Integer.valueOf(12).equals(batch.getFirst()[5])
+                && "[0.1,0.2]".equals(batch.getFirst()[6]))
+        );
+        verify(jdbcTemplate).batchUpdate(
+            contains("INSERT INTO rag_chunks (id, document_id, chunk_index, heading, content, char_count, created_at)"),
+            argThat((List<Object[]> batch) -> batch.size() == 1
+                && docId.equals(batch.getFirst()[1])
+                && Integer.valueOf(1).equals(batch.getFirst()[2])
+                && batch.getFirst()[3] == null
+                && "Plain chunk".equals(batch.getFirst()[4])
+                && Integer.valueOf(11).equals(batch.getFirst()[5]))
         );
 
         assertFalse(repository.replaceChunks(
@@ -173,6 +188,17 @@ class RagDocumentRepositoryTests {
             repository.searchLexicalCandidates("kelly sizing", List.of("kelly", "sizing"), 20);
         assertEquals(1, candidates.size());
         assertEquals(docId, candidates.getFirst().documentId());
+
+        // Inside an active Spring transaction, SET LOCAL sets pg_trgm.word_similarity_threshold = 0.15
+        org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            List<RagDocumentRepository.ReadyChunk> txCandidates =
+                repository.searchLexicalCandidates("kelly sizing", List.of("kelly", "kelly", " "), 20);
+            assertEquals(1, txCandidates.size());
+            verify(jdbcTemplate).execute("SET LOCAL pg_trgm.word_similarity_threshold = 0.15");
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
 
         assertTrue(repository.searchLexicalCandidates("   ", List.of(), 20).isEmpty());
         assertTrue(repository.searchLexicalCandidates("kelly", List.of(), 0).isEmpty());

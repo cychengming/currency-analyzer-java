@@ -336,7 +336,7 @@ public class AiConversationRepository {
         return trimmed;
     }
 
-    private static String titleFrom(String content) {
+    static String titleFrom(String content) {
         return ChatTitleSummarizer.summarize(content);
     }
 

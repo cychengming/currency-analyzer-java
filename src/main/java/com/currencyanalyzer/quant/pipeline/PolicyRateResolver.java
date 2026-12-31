@@ -25,6 +25,7 @@ public final class PolicyRateResolver {
 
     public static final String SEED_RESOURCE_PATH = "marketdata/seed/policy-rates.csv";
     private static final Set<String> ZERO_YIELD_CURRENCIES = Set.of("XAU", "XAG", "GOLD", "SILVER");
+    private static final List<PolicyRateEntry> CLASSPATH_SEED = parseClasspathSeed();
 
     private final Map<String, NavigableMap<LocalDate, Double>> ratesByCurrency;
 
@@ -57,6 +58,10 @@ public final class PolicyRateResolver {
     }
 
     public static List<PolicyRateEntry> loadClasspathSeed() {
+        return CLASSPATH_SEED;
+    }
+
+    private static List<PolicyRateEntry> parseClasspathSeed() {
         ClassPathResource resource = new ClassPathResource(SEED_RESOURCE_PATH);
         List<PolicyRateEntry> entries = new ArrayList<>();
         try (BufferedReader reader = new BufferedReader(
