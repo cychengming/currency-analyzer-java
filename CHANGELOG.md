@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.1.0](https://github.com/cychengming/currency-analyzer-java/compare/v1.0.0...v1.1.0) (2026-12-31)
+
+
+### Features
+
+* **ha:** harden alert delivery atomicity, RAG recovery staleness, Yahoo 429 cooldown, and WS jitter ([f464124](https://github.com/cychengming/currency-analyzer-java/commit/f464124176a6730794078699ee6d5081a8bfff05))
+* **ha:** harden alert delivery atomicity, RAG recovery staleness, Yahoo 429 cooldown, and WS jitter ([cf5f81c](https://github.com/cychengming/currency-analyzer-java/commit/cf5f81c29b731171d0fff85a824b4b11110edd0b))
+* **market:** stream metals, pipette precision, and live WS status in Markets panel ([a5eda31](https://github.com/cychengming/currency-analyzer-java/commit/a5eda31fdf87b54cb8f52a289116ec186cb4face))
+* **market:** stream metals, pipette precision, and live WS status in Markets panel ([2ae4706](https://github.com/cychengming/currency-analyzer-java/commit/2ae470691c87d160091f6c32b17188f658f57906))
+
+
+### Bug Fixes
+
+* **security:** keep live targets GET read-only, sanitize sync logs, and add Chart.js SRI ([8461518](https://github.com/cychengming/currency-analyzer-java/commit/84615183724ed6d976832972e9b6689052583f26))
+
+
+### Performance Improvements
+
+* enable HTTP compression, pg_trgm index scans, JDBC batching, and parallel RAG ([cb2b500](https://github.com/cychengming/currency-analyzer-java/commit/cb2b5003e231d94399ac1fed6fd4a6ac21d9197d))
+* Tier 1 hot-path performance optimizations and architecture audit ([2e12808](https://github.com/cychengming/currency-analyzer-java/commit/2e12808e72878733c3f1f9a8c734fbc5e782658f))
+
 ## 1.0.0 (2026-12-22)
 
 
