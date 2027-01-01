@@ -20,16 +20,34 @@ jobs:
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
+      used_custom_token: ${{ steps.token-mode.outputs.used_custom_token }}
     steps:
+      - id: token-mode
+        name: Detect custom release token
+        shell: bash
+        env:
+          HAS_CUSTOM_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN != '' }}
+        run: |
+          if [ "${HAS_CUSTOM_TOKEN}" = "true" ]; then
+            echo "used_custom_token=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "used_custom_token=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - id: release
         uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
         with:
+          # Fine-grained PAT (Contents: Read and write, Pull requests: Read and write) scoped
+          # to this repo so release PRs trigger verify/SonarCloud without action_required pauses.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
   deploy:
     needs: release-please
-    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    # When RELEASE_PLEASE_TOKEN is configured, pushing the release tag already triggers
+    # deploy-cloud-run.yml via on:push:tags; only invoke workflow_call under GITHUB_TOKEN fallback.
+    if: ${{ needs.release-please.outputs.release_created == 'true' && needs.release-please.outputs.used_custom_token != 'true' }}
     # Caller permissions must cover all jobs declared in the called workflow
     # (publish-release declares contents: write even though it is skipped here;
     # build-and-deploy narrows itself back to contents: read + id-token: write).
