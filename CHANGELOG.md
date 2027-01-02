@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.1.1](https://github.com/cychengming/currency-analyzer-java/compare/v1.1.0...v1.1.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **security:** close open CodeQL alerts, remove dead JS stubs, and clear deprecation warnings ([9b12c1f](https://github.com/cychengming/currency-analyzer-java/commit/9b12c1f306367a46583116f8ad6d7e7aff971e72))
+* **security:** close open CodeQL alerts, remove dead JS stubs, and clear deprecation warnings ([6cb93e6](https://github.com/cychengming/currency-analyzer-java/commit/6cb93e6080a57ce7e8a888b8f63abcfbd5392ad2))
+
+
+### Code Refactoring
+
+* **domain:** promote trade and alert models with typed enums ([#66](https://github.com/cychengming/currency-analyzer-java/issues/66)) ([076b635](https://github.com/cychengming/currency-analyzer-java/commit/076b6357c742908739bf1611d0bfe5ef2550f9c7))
+* **marketdata:** extract MarketHttpClient, YahooFinanceClient, and FrankfurterFxClient from MarketDataService ([#65](https://github.com/cychengming/currency-analyzer-java/issues/65)) ([df45055](https://github.com/cychengming/currency-analyzer-java/commit/df450555c58e74e12afb1bfe8838c8606b1bf790))
+
 ## [1.1.0](https://github.com/cychengming/currency-analyzer-java/compare/v1.0.0...v1.1.0) (2026-12-31)
 
 
