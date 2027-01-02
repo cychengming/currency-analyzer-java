@@ -20,9 +20,6 @@ import java.util.Optional;
 @Repository
 public class TradeJournalRepository {
 
-    private static final String STATUS_OPEN = "open";
-    private static final String STATUS_CLOSED = "closed";
-
     private final JdbcTemplate jdbcTemplate;
 
     public TradeJournalRepository(JdbcTemplate jdbcTemplate) {
@@ -59,7 +56,7 @@ public class TradeJournalRepository {
             """,
             ROW_MAPPER,
             username,
-            STATUS_OPEN
+            TradeStatus.OPEN.wireValue()
         );
     }
 
@@ -106,7 +103,7 @@ public class TradeJournalRepository {
             """,
             (rs, rowNum) -> new DailyRiskAggregate(rs.getDouble("total_risk"), rs.getInt("trade_count")),
             username,
-            STATUS_OPEN
+            TradeStatus.OPEN.wireValue()
         );
     }
 
@@ -125,8 +122,8 @@ public class TradeJournalRepository {
             );
             ps.setString(1, row.username());
             ps.setString(2, row.pair());
-            ps.setString(3, row.side());
-            ps.setString(4, STATUS_OPEN);
+            ps.setString(3, row.side().wireValue());
+            ps.setString(4, TradeStatus.OPEN.wireValue());
             ps.setDouble(5, row.entryPrice());
             ps.setDouble(6, row.stopPrice());
             ps.setDouble(7, row.quantity());
@@ -163,7 +160,7 @@ public class TradeJournalRepository {
                 """
             );
             ps.setString(1, row.pair());
-            ps.setString(2, row.side());
+            ps.setString(2, row.side().wireValue());
             ps.setDouble(3, row.entryPrice());
             ps.setDouble(4, row.stopPrice());
             ps.setDouble(5, row.quantity());
@@ -201,7 +198,7 @@ public class TradeJournalRepository {
                 WHERE id = ? AND username = ?
                 """
             );
-            ps.setString(1, STATUS_CLOSED);
+            ps.setString(1, TradeStatus.CLOSED.wireValue());
             setNullableDouble(ps, 2, closePrice);
             ps.setString(3, closeReason);
             Timestamp nowTs = Timestamp.from(now);
@@ -281,8 +278,8 @@ public class TradeJournalRepository {
         rs.getLong("id"),
         rs.getString("username"),
         rs.getString("pair"),
-        rs.getString("side"),
-        rs.getString("status"),
+        TradeSide.fromValue(rs.getString("side")),
+        TradeStatus.fromValue(rs.getString("status")),
         getNullableDouble(rs, "entry_price"),
         getNullableDouble(rs, "stop_price"),
         getNullableDouble(rs, "close_price"),
@@ -300,13 +297,10 @@ public class TradeJournalRepository {
         getInstant(rs, "updated_at")
     );
 
-    public record DailyRiskAggregate(double totalRiskUsd, int tradeCount) {
-    }
-
     public record NewTradeRow(
         String username,
         String pair,
-        String side,
+        TradeSide side,
         double entryPrice,
         double stopPrice,
         double quantity,
@@ -322,7 +316,7 @@ public class TradeJournalRepository {
 
     public record UpdatedTradeRow(
         String pair,
-        String side,
+        TradeSide side,
         double entryPrice,
         double stopPrice,
         double quantity,
@@ -334,30 +328,6 @@ public class TradeJournalRepository {
         String notes,
         Double closePrice,
         String closeReason,
-        Instant updatedAt
-    ) {
-    }
-
-    public record TradeRecord(
-        long id,
-        String username,
-        String pair,
-        String side,
-        String status,
-        Double entryPrice,
-        Double stopPrice,
-        Double closePrice,
-        Double quantity,
-        Double riskAmountUsd,
-        Double riskPctOfEquity,
-        Double atr,
-        Double sigma,
-        String entryReason,
-        String closeReason,
-        String notes,
-        Instant openedAt,
-        Instant closedAt,
-        Instant createdAt,
         Instant updatedAt
     ) {
     }

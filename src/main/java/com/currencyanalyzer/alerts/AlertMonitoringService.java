@@ -1,7 +1,5 @@
 package com.currencyanalyzer.alerts;
 
-import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
-import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertPreference;
 import com.currencyanalyzer.marketdata.MarketDataService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;

@@ -1,9 +1,5 @@
 package com.currencyanalyzer.alerts;
 
-import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
-import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertPreference;
-import com.currencyanalyzer.alerts.UserAlertRuleRepository.AlertRule;
-import com.currencyanalyzer.alerts.UserAlertRuleRepository.UserAlertEntry;
 import com.currencyanalyzer.auth.UserRepository;
 import com.currencyanalyzer.marketdata.HistoricalPoint;
 import com.currencyanalyzer.marketdata.LiveRate;
@@ -320,7 +316,7 @@ public class AlertEvaluationService {
             round4(match.oldRate()),
             round4(match.newRate()),
             now,
-            rule.conditionType(),
+            rule.conditionType().wireValue(),
             round4(match.triggerValue()),
             round4(match.thresholdValue())
         );
@@ -373,7 +369,7 @@ public class AlertEvaluationService {
     }
 
     private boolean claimUserRuleTrigger(AlertRule rule, double currentRate, Instant now) {
-        if (UserAlertRuleRepository.FREQ_ONCE.equals(rule.frequency())) {
+        if (rule.frequency() == AlertFrequency.ONCE) {
             return userRuleRepository.claimOnceTrigger(rule.id(), currentRate, now);
         }
         Instant cutoff = now.minusSeconds(Math.max(MIN_COOLDOWN_SECONDS, rule.cooldownSeconds()));
@@ -382,13 +378,12 @@ public class AlertEvaluationService {
 
     private Optional<RuleMatch> matchUserRule(AlertRule rule, LiveRate liveRate) {
         return switch (rule.conditionType()) {
-            case UserAlertRuleRepository.COND_CROSS_ABOVE -> evaluatePriceCrossing(rule, liveRate, true);
-            case UserAlertRuleRepository.COND_CROSS_BELOW -> evaluatePriceCrossing(rule, liveRate, false);
-            case UserAlertRuleRepository.COND_PCT_MOVE -> evaluateUserPercentMove(rule, liveRate);
-            case UserAlertRuleRepository.COND_MA_CROSSOVER -> evaluateMaCrossover(
+            case CROSS_ABOVE -> evaluatePriceCrossing(rule, liveRate, true);
+            case CROSS_BELOW -> evaluatePriceCrossing(rule, liveRate, false);
+            case PCT_MOVE -> evaluateUserPercentMove(rule, liveRate);
+            case MA_CROSSOVER -> evaluateMaCrossover(
                 rule.pair(), rule.maShortPeriod(), rule.maLongPeriod(), rule.signalType(), liveRate
             );
-            default -> Optional.empty();
         };
     }
 

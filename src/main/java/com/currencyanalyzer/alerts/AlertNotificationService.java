@@ -1,7 +1,5 @@
 package com.currencyanalyzer.alerts;
 
-import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
-import com.currencyanalyzer.alerts.UserAlertRuleRepository.UserAlertEntry;
 import com.currencyanalyzer.pubsub.AlertTriggeredEvent;
 import com.currencyanalyzer.pubsub.GoogleHttpSupport;
 import org.slf4j.Logger;

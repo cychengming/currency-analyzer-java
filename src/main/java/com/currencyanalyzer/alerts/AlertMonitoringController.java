@@ -1,6 +1,5 @@
 package com.currencyanalyzer.alerts;
 
-import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
 import com.currencyanalyzer.auth.KnowledgeAdminService;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;

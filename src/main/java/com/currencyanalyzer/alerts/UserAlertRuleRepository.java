@@ -20,18 +20,6 @@ import java.util.UUID;
 @Repository
 public class UserAlertRuleRepository {
 
-    public static final String COND_CROSS_ABOVE = "cross_above";
-    public static final String COND_CROSS_BELOW = "cross_below";
-    public static final String COND_PCT_MOVE = "pct_move";
-    public static final String COND_MA_CROSSOVER = "ma_crossover";
-
-    public static final String FREQ_ONCE = "ONCE";
-    public static final String FREQ_RECURRING = "RECURRING";
-
-    public static final String STATUS_ARMED = "ARMED";
-    public static final String STATUS_TRIGGERED = "TRIGGERED";
-    public static final String STATUS_PAUSED = "PAUSED";
-
     private static final String SELECT_RULE_COLUMNS = """
             SELECT id, user_id, pair, nickname, condition_type, target_value,
                    window_days, ma_short_period, ma_long_period, signal_type,
@@ -62,7 +50,7 @@ public class UserAlertRuleRepository {
 
     public List<AlertRule> findAllArmedRules() {
         return jdbcClient.sql(SELECT_RULE_COLUMNS + " WHERE status = ? ORDER BY pair ASC, created_at ASC")
-            .param(STATUS_ARMED)
+            .param(AlertRuleStatus.ARMED.wireValue())
             .query((rs, rowNum) -> mapRule(rs))
             .list();
     }
@@ -96,16 +84,16 @@ public class UserAlertRuleRepository {
             .param(rule.userId())
             .param(rule.pair())
             .param(rule.nickname())
-            .param(rule.conditionType())
+            .param(rule.conditionType().wireValue())
             .param(rule.targetValue())
             .param(rule.windowDays())
             .param(rule.maShortPeriod())
             .param(rule.maLongPeriod())
             .param(rule.signalType())
-            .param(rule.frequency())
+            .param(rule.frequency().wireValue())
             .param(rule.cooldownSeconds())
             .param(rule.notifyEmail())
-            .param(rule.status())
+            .param(rule.status().wireValue())
             .param(rule.lastEvaluatedRate())
             .param(toOffsetDateTime(rule.lastTriggeredAt()))
             .param(toOffsetDateTime(rule.createdAt()))
@@ -126,16 +114,16 @@ public class UserAlertRuleRepository {
                 """)
             .param(rule.pair())
             .param(rule.nickname())
-            .param(rule.conditionType())
+            .param(rule.conditionType().wireValue())
             .param(rule.targetValue())
             .param(rule.windowDays())
             .param(rule.maShortPeriod())
             .param(rule.maLongPeriod())
             .param(rule.signalType())
-            .param(rule.frequency())
+            .param(rule.frequency().wireValue())
             .param(rule.cooldownSeconds())
             .param(rule.notifyEmail())
-            .param(rule.status())
+            .param(rule.status().wireValue())
             .param(rule.lastEvaluatedRate())
             .param(toOffsetDateTime(rule.lastTriggeredAt()))
             .param(toOffsetDateTime(rule.updatedAt()))
@@ -175,12 +163,12 @@ public class UserAlertRuleRepository {
                 SET status = ?, last_triggered_at = ?, last_evaluated_rate = ?, updated_at = ?
                 WHERE id = ? AND status = ?
                 """)
-            .param(STATUS_TRIGGERED)
+            .param(AlertRuleStatus.TRIGGERED.wireValue())
             .param(nowTs)
             .param(currentRate)
             .param(nowTs)
             .param(ruleId)
-            .param(STATUS_ARMED)
+            .param(AlertRuleStatus.ARMED.wireValue())
             .update();
         return updated > 0;
     }
@@ -199,7 +187,7 @@ public class UserAlertRuleRepository {
             .param(currentRate)
             .param(nowTs)
             .param(ruleId)
-            .param(STATUS_ARMED)
+            .param(AlertRuleStatus.ARMED.wireValue())
             .param(cutoffTs)
             .update();
         return updated > 0;
@@ -395,16 +383,16 @@ public class UserAlertRuleRepository {
             rs.getLong("user_id"),
             rs.getString("pair"),
             rs.getString("nickname"),
-            rs.getString("condition_type"),
+            AlertConditionType.fromValue(rs.getString("condition_type")),
             rs.getObject("target_value", Double.class),
             rs.getInt("window_days"),
             rs.getInt("ma_short_period"),
             rs.getInt("ma_long_period"),
             rs.getString("signal_type"),
-            rs.getString("frequency"),
+            AlertFrequency.fromValue(rs.getString("frequency")),
             rs.getInt("cooldown_seconds"),
             rs.getBoolean("notify_email"),
-            rs.getString("status"),
+            AlertRuleStatus.fromValue(rs.getString("status")),
             rs.getObject("last_evaluated_rate", Double.class),
             toInstant(rs.getObject("last_triggered_at", OffsetDateTime.class)),
             toInstant(rs.getObject("created_at", OffsetDateTime.class)),
@@ -431,45 +419,5 @@ public class UserAlertRuleRepository {
             rs.getObject("threshold_value", Double.class),
             readAt == null ? null : readAt.toInstant().toString()
         );
-    }
-
-    public record AlertRule(
-        UUID id,
-        long userId,
-        String pair,
-        String nickname,
-        String conditionType,
-        Double targetValue,
-        int windowDays,
-        int maShortPeriod,
-        int maLongPeriod,
-        String signalType,
-        String frequency,
-        int cooldownSeconds,
-        boolean notifyEmail,
-        String status,
-        Double lastEvaluatedRate,
-        Instant lastTriggeredAt,
-        Instant createdAt,
-        Instant updatedAt
-    ) {
-    }
-
-    public record UserAlertEntry(
-        long id,
-        @JsonProperty("user_id") Long userId,
-        @JsonProperty("rule_id") UUID ruleId,
-        @JsonProperty("rule_name") String ruleName,
-        String pair,
-        @JsonProperty("percent_change") Double percentChange,
-        @JsonProperty("old_rate") Double oldRate,
-        @JsonProperty("new_rate") Double newRate,
-        String timestamp,
-        @JsonProperty("email_sent") boolean emailSent,
-        @JsonProperty("alert_type") String alertType,
-        @JsonProperty("trigger_value") Double triggerValue,
-        @JsonProperty("threshold_value") Double thresholdValue,
-        @JsonProperty("read_at") String readAt
-    ) {
     }
 }

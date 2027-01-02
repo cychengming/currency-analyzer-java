@@ -1,10 +1,7 @@
 package com.currencyanalyzer.alerts;
 
 import com.currencyanalyzer.alerts.AlertEvaluationService.EvaluationSummary;
-import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
 import com.currencyanalyzer.alerts.AlertNotificationService.DeliveryResult;
-import com.currencyanalyzer.alerts.UserAlertRuleRepository.AlertRule;
-import com.currencyanalyzer.alerts.UserAlertRuleRepository.UserAlertEntry;
 import com.currencyanalyzer.alerts.UserAlertRuleService.AlertRuleView;
 import com.currencyanalyzer.alerts.UserAlertRuleService.ProfileRequest;
 import com.currencyanalyzer.alerts.UserAlertRuleService.RuleRequest;
@@ -106,32 +103,32 @@ class UserAlertRulesEngineTests {
         UUID maCrossId = UUID.randomUUID();
 
         AlertRule crossUp = new AlertRule(
-            crossUpId, 1L, "GOLD/USD", "Gold Breakout", UserAlertRuleRepository.COND_CROSS_ABOVE,
-            3680.0, 30, 20, 50, "both", UserAlertRuleRepository.FREQ_ONCE, 3600, true,
-            UserAlertRuleRepository.STATUS_ARMED, 3650.0, null, NOW.minusSeconds(600), NOW.minusSeconds(600)
+            crossUpId, 1L, "GOLD/USD", "Gold Breakout", AlertConditionType.CROSS_ABOVE,
+            3680.0, 30, 20, 50, "both", AlertFrequency.ONCE, 3600, true,
+            AlertRuleStatus.ARMED, 3650.0, null, NOW.minusSeconds(600), NOW.minusSeconds(600)
         );
         AlertRule crossDown = new AlertRule(
-            crossDownId, 2L, "EUR/USD", "EUR Floor", UserAlertRuleRepository.COND_CROSS_BELOW,
-            1.0850, 30, 20, 50, "both", UserAlertRuleRepository.FREQ_ONCE, 3600, false,
-            UserAlertRuleRepository.STATUS_ARMED, 1.0900, null, NOW.minusSeconds(600), NOW.minusSeconds(600)
+            crossDownId, 2L, "EUR/USD", "EUR Floor", AlertConditionType.CROSS_BELOW,
+            1.0850, 30, 20, 50, "both", AlertFrequency.ONCE, 3600, false,
+            AlertRuleStatus.ARMED, 1.0900, null, NOW.minusSeconds(600), NOW.minusSeconds(600)
         );
         // No previous baseline rate -> must NOT fire spuriously; only records baseline
         AlertRule noBaseline = new AlertRule(
-            noBaselineId, 1L, "GOLD/USD", "Already Above", UserAlertRuleRepository.COND_CROSS_ABOVE,
-            3500.0, 30, 20, 50, "both", UserAlertRuleRepository.FREQ_ONCE, 3600, true,
-            UserAlertRuleRepository.STATUS_ARMED, null, null, NOW.minusSeconds(600), NOW.minusSeconds(600)
+            noBaselineId, 1L, "GOLD/USD", "Already Above", AlertConditionType.CROSS_ABOVE,
+            3500.0, 30, 20, 50, "both", AlertFrequency.ONCE, 3600, true,
+            AlertRuleStatus.ARMED, null, null, NOW.minusSeconds(600), NOW.minusSeconds(600)
         );
         // Recurring % move in cooldown -> claimRecurringTrigger returns false
         AlertRule pctCooldown = new AlertRule(
-            pctRecurringId, 2L, "NDX/USD", "NDX Swing", UserAlertRuleRepository.COND_PCT_MOVE,
-            3.0, 1, 20, 50, "both", UserAlertRuleRepository.FREQ_RECURRING, 14400, true,
-            UserAlertRuleRepository.STATUS_ARMED, 26000.0, NOW.minusSeconds(1200), NOW.minusSeconds(7200), NOW.minusSeconds(1200)
+            pctRecurringId, 2L, "NDX/USD", "NDX Swing", AlertConditionType.PCT_MOVE,
+            3.0, 1, 20, 50, "both", AlertFrequency.RECURRING, 14400, true,
+            AlertRuleStatus.ARMED, 26000.0, NOW.minusSeconds(1200), NOW.minusSeconds(7200), NOW.minusSeconds(1200)
         );
         // MA golden cross -> fires and tolerates pubsub failure
         AlertRule maRule = new AlertRule(
-            maCrossId, 1L, "SILVER/USD", "Silver Golden Cross", UserAlertRuleRepository.COND_MA_CROSSOVER,
-            null, 30, 2, 4, "golden_cross", UserAlertRuleRepository.FREQ_RECURRING, 3600, true,
-            UserAlertRuleRepository.STATUS_ARMED, 100.0, null, NOW.minusSeconds(600), NOW.minusSeconds(600)
+            maCrossId, 1L, "SILVER/USD", "Silver Golden Cross", AlertConditionType.MA_CROSSOVER,
+            null, 30, 2, 4, "golden_cross", AlertFrequency.RECURRING, 3600, true,
+            AlertRuleStatus.ARMED, 100.0, null, NOW.minusSeconds(600), NOW.minusSeconds(600)
         );
 
         when(userRuleRepository.findAllArmedRules()).thenReturn(List.of(
@@ -324,14 +321,14 @@ class UserAlertRulesEngineTests {
     void coversRuleUpdatesCooldownRemainingAndProfileEdgeCases() {
         UUID id = UUID.randomUUID();
         AlertRule recurringCooling = new AlertRule(
-            id, 1L, "GOLD/USD", "Gold Watch", UserAlertRuleRepository.COND_CROSS_ABOVE,
-            3700.0, 30, 20, 50, "both", UserAlertRuleRepository.FREQ_RECURRING, 3600, true,
-            UserAlertRuleRepository.STATUS_ARMED, 3620.0, NOW.minusSeconds(600), NOW.minusSeconds(7200), NOW.minusSeconds(600)
+            id, 1L, "GOLD/USD", "Gold Watch", AlertConditionType.CROSS_ABOVE,
+            3700.0, 30, 20, 50, "both", AlertFrequency.RECURRING, 3600, true,
+            AlertRuleStatus.ARMED, 3620.0, NOW.minusSeconds(600), NOW.minusSeconds(7200), NOW.minusSeconds(600)
         );
         AlertRule recurringExpired = new AlertRule(
-            UUID.randomUUID(), 1L, "EUR/USD", "EUR Watch", UserAlertRuleRepository.COND_CROSS_BELOW,
-            1.0800, 30, 20, 50, "both", UserAlertRuleRepository.FREQ_RECURRING, 3600, true,
-            UserAlertRuleRepository.STATUS_ARMED, 1.0900, NOW.minusSeconds(7200), NOW.minusSeconds(9000), NOW.minusSeconds(7200)
+            UUID.randomUUID(), 1L, "EUR/USD", "EUR Watch", AlertConditionType.CROSS_BELOW,
+            1.0800, 30, 20, 50, "both", AlertFrequency.RECURRING, 3600, true,
+            AlertRuleStatus.ARMED, 1.0900, NOW.minusSeconds(7200), NOW.minusSeconds(9000), NOW.minusSeconds(7200)
         );
         when(userRuleRepository.findRulesByUser(1L)).thenReturn(List.of(recurringCooling, recurringExpired));
         when(marketDataService.fetchLiveRates()).thenReturn(Map.of(

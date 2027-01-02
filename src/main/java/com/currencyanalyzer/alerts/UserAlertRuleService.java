@@ -1,7 +1,5 @@
 package com.currencyanalyzer.alerts;
 
-import com.currencyanalyzer.alerts.UserAlertRuleRepository.AlertRule;
-import com.currencyanalyzer.alerts.UserAlertRuleRepository.UserAlertEntry;
 import com.currencyanalyzer.marketdata.LiveRate;
 import com.currencyanalyzer.marketdata.MarketDataService;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -36,21 +34,7 @@ public class UserAlertRuleService {
     private static final int MIN_COOLDOWN_SECONDS = 300;
     private static final int MAX_COOLDOWN_SECONDS = 604_800;
     private static final int DEFAULT_COOLDOWN_SECONDS = 3600;
-    private static final Set<String> VALID_CONDITIONS = Set.of(
-        UserAlertRuleRepository.COND_CROSS_ABOVE,
-        UserAlertRuleRepository.COND_CROSS_BELOW,
-        UserAlertRuleRepository.COND_PCT_MOVE,
-        UserAlertRuleRepository.COND_MA_CROSSOVER
-    );
     private static final Set<String> VALID_SIGNALS = Set.of("both", "golden_cross", "death_cross");
-    private static final Set<String> VALID_FREQUENCIES = Set.of(
-        UserAlertRuleRepository.FREQ_ONCE,
-        UserAlertRuleRepository.FREQ_RECURRING
-    );
-    private static final Set<String> VALID_EDITABLE_STATUSES = Set.of(
-        UserAlertRuleRepository.STATUS_ARMED,
-        UserAlertRuleRepository.STATUS_PAUSED
-    );
 
     private final UserAlertRuleRepository repository;
     private final MarketDataService marketDataService;
@@ -86,16 +70,16 @@ public class UserAlertRuleService {
     }
 
     public Optional<StatusChangeProposal> previewStatusUpdate(long userId, UUID ruleId, String requestedStatus) {
-        String targetStatus = normalizeEditableStatus(requestedStatus);
+        AlertRuleStatus targetStatus = AlertRuleStatus.fromEditableValue(requestedStatus);
         return repository.findRuleByIdForUser(ruleId, userId)
             .map(rule -> new StatusChangeProposal(
                 rule.id(),
                 rule.pair(),
                 rule.nickname(),
-                rule.conditionType(),
+                rule.conditionType().wireValue(),
                 rule.targetValue(),
-                rule.status(),
-                targetStatus
+                rule.status().wireValue(),
+                targetStatus.wireValue()
             ));
     }
 
@@ -109,16 +93,16 @@ public class UserAlertRuleService {
             userId,
             proposal.pair(),
             proposal.nickname(),
-            proposal.conditionType(),
+            AlertConditionType.fromValue(proposal.conditionType()),
             proposal.targetValue(),
             proposal.windowDays(),
             proposal.maShortPeriod(),
             proposal.maLongPeriod(),
             proposal.signalType(),
-            proposal.frequency(),
+            AlertFrequency.fromValue(proposal.frequency()),
             proposal.cooldownSeconds(),
             proposal.notifyEmail(),
-            UserAlertRuleRepository.STATUS_ARMED,
+            AlertRuleStatus.ARMED,
             proposal.currentRate(),
             null,
             now,
@@ -139,13 +123,13 @@ public class UserAlertRuleService {
         }
 
         String pair = normalizePair(request.pair());
-        String conditionType = normalizeCondition(request.conditionType());
+        AlertConditionType conditionType = AlertConditionType.fromValue(request.conditionType());
         Double targetValue = validateTargetValue(conditionType, request.targetValue());
         int windowDays = validateWindowDays(request.windowDays());
         int maShort = validateMaShort(request.maShortPeriod());
         int maLong = validateMaLong(request.maLongPeriod(), maShort);
         String signalType = normalizeSignalType(request.signalType());
-        String frequency = normalizeFrequency(request.frequency());
+        AlertFrequency frequency = AlertFrequency.fromValueOrDefault(request.frequency());
         int cooldownSeconds = validateCooldownSeconds(request.cooldownSeconds());
         boolean notifyEmail = request.notifyEmail() == null || request.notifyEmail();
         String nickname = normalizeNickname(request.nickname(), pair, conditionType);
@@ -156,13 +140,13 @@ public class UserAlertRuleService {
         CreateRuleProposal proposal = new CreateRuleProposal(
             pair,
             nickname,
-            conditionType,
+            conditionType.wireValue(),
             targetValue,
             windowDays,
             maShort,
             maLong,
             signalType,
-            frequency,
+            frequency.wireValue(),
             cooldownSeconds,
             notifyEmail,
             spotRate
@@ -200,13 +184,15 @@ public class UserAlertRuleService {
         LiveRate live,
         Instant now
     ) {
-        String conditionType = request.conditionType() == null
+        AlertConditionType conditionType = request.conditionType() == null
             ? current.conditionType()
-            : normalizeCondition(request.conditionType());
+            : AlertConditionType.fromValue(request.conditionType());
         Double targetValue = resolveUpdatedTarget(current, request, conditionType);
         int maShort = request.maShortPeriod() == null ? current.maShortPeriod() : validateMaShort(request.maShortPeriod());
         int maLong = resolveUpdatedMaLong(current, request, maShort);
-        String status = request.status() == null ? current.status() : normalizeEditableStatus(request.status());
+        AlertRuleStatus status = request.status() == null
+            ? current.status()
+            : AlertRuleStatus.fromEditableValue(request.status());
         boolean resetBaseline = shouldResetBaseline(current, pair, conditionType, targetValue, status);
 
         return new AlertRule(
@@ -220,7 +206,7 @@ public class UserAlertRuleService {
             maShort,
             maLong,
             request.signalType() == null ? current.signalType() : normalizeSignalType(request.signalType()),
-            request.frequency() == null ? current.frequency() : normalizeFrequency(request.frequency()),
+            request.frequency() == null ? current.frequency() : AlertFrequency.fromValueOrDefault(request.frequency()),
             request.cooldownSeconds() == null ? current.cooldownSeconds() : validateCooldownSeconds(request.cooldownSeconds()),
             request.notifyEmail() == null ? current.notifyEmail() : request.notifyEmail(),
             status,
@@ -231,7 +217,11 @@ public class UserAlertRuleService {
         );
     }
 
-    private static Double resolveUpdatedTarget(AlertRule current, RuleRequest request, String conditionType) {
+    private static Double resolveUpdatedTarget(
+        AlertRule current,
+        RuleRequest request,
+        AlertConditionType conditionType
+    ) {
         Double raw = (request.targetValue() != null || request.conditionType() != null)
             ? request.targetValue()
             : current.targetValue();
@@ -248,14 +238,13 @@ public class UserAlertRuleService {
     private static boolean shouldResetBaseline(
         AlertRule current,
         String pair,
-        String conditionType,
+        AlertConditionType conditionType,
         Double targetValue,
-        String status
+        AlertRuleStatus status
     ) {
-        boolean rearming = UserAlertRuleRepository.STATUS_ARMED.equals(status)
-            && !UserAlertRuleRepository.STATUS_ARMED.equals(current.status());
+        boolean rearming = status == AlertRuleStatus.ARMED && current.status() != AlertRuleStatus.ARMED;
         boolean changed = !pair.equals(current.pair())
-            || !conditionType.equals(current.conditionType())
+            || conditionType != current.conditionType()
             || !java.util.Objects.equals(targetValue, current.targetValue());
         return rearming || changed;
     }
@@ -326,8 +315,7 @@ public class UserAlertRuleService {
         Double spot = liveRate != null && liveRate.rate() > 0 ? liveRate.rate() : null;
         Double distancePct = null;
         if (spot != null && rule.targetValue() != null && rule.targetValue() > 0
-            && (UserAlertRuleRepository.COND_CROSS_ABOVE.equals(rule.conditionType())
-                || UserAlertRuleRepository.COND_CROSS_BELOW.equals(rule.conditionType()))) {
+            && rule.conditionType().isPriceCrossing()) {
             distancePct = Math.round(((rule.targetValue() - spot) / spot * 100.0) * 100.0) / 100.0;
         }
         long cooldownRemaining = computeCooldownRemaining(rule, now);
@@ -335,16 +323,16 @@ public class UserAlertRuleService {
             rule.id(),
             rule.pair(),
             rule.nickname(),
-            rule.conditionType(),
+            rule.conditionType().wireValue(),
             rule.targetValue(),
             rule.windowDays(),
             rule.maShortPeriod(),
             rule.maLongPeriod(),
             rule.signalType(),
-            rule.frequency(),
+            rule.frequency().wireValue(),
             rule.cooldownSeconds(),
             rule.notifyEmail(),
-            rule.status(),
+            rule.status().wireValue(),
             spot,
             distancePct,
             cooldownRemaining,
@@ -354,8 +342,8 @@ public class UserAlertRuleService {
     }
 
     private static long computeCooldownRemaining(AlertRule rule, Instant now) {
-        if (!UserAlertRuleRepository.STATUS_ARMED.equals(rule.status())
-            || !UserAlertRuleRepository.FREQ_RECURRING.equals(rule.frequency())
+        if (rule.status() != AlertRuleStatus.ARMED
+            || rule.frequency() != AlertFrequency.RECURRING
             || rule.lastTriggeredAt() == null) {
             return 0L;
         }
@@ -387,25 +375,14 @@ public class UserAlertRuleService {
         return pair;
     }
 
-    private static String normalizeCondition(String raw) {
-        if (raw == null || raw.isBlank()) {
-            throw new IllegalArgumentException("condition_type is required");
-        }
-        String normalized = raw.trim().toLowerCase(Locale.ROOT);
-        if (!VALID_CONDITIONS.contains(normalized)) {
-            throw new IllegalArgumentException("Unsupported condition_type: " + normalized);
-        }
-        return normalized;
-    }
-
-    private static Double validateTargetValue(String conditionType, Double targetValue) {
-        if (UserAlertRuleRepository.COND_MA_CROSSOVER.equals(conditionType)) {
+    private static Double validateTargetValue(AlertConditionType conditionType, Double targetValue) {
+        if (conditionType == AlertConditionType.MA_CROSSOVER) {
             return null;
         }
         if (targetValue == null || !Double.isFinite(targetValue) || targetValue <= 0) {
             throw new IllegalArgumentException("target_value must be a positive number");
         }
-        if (UserAlertRuleRepository.COND_PCT_MOVE.equals(conditionType) && targetValue > 1000.0) {
+        if (conditionType == AlertConditionType.PCT_MOVE && targetValue > 1000.0) {
             throw new IllegalArgumentException("target_value percentage must be <= 1000");
         }
         return targetValue;
@@ -446,17 +423,6 @@ public class UserAlertRuleService {
         return normalized;
     }
 
-    private static String normalizeFrequency(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return UserAlertRuleRepository.FREQ_ONCE;
-        }
-        String normalized = raw.trim().toUpperCase(Locale.ROOT);
-        if (!VALID_FREQUENCIES.contains(normalized)) {
-            throw new IllegalArgumentException("Unsupported frequency: " + normalized);
-        }
-        return normalized;
-    }
-
     private static int validateCooldownSeconds(Integer value) {
         int resolved = value == null ? DEFAULT_COOLDOWN_SECONDS : value;
         if (resolved < MIN_COOLDOWN_SECONDS || resolved > MAX_COOLDOWN_SECONDS) {
@@ -465,17 +431,9 @@ public class UserAlertRuleService {
         return resolved;
     }
 
-    private static String normalizeEditableStatus(String raw) {
-        String normalized = raw.trim().toUpperCase(Locale.ROOT);
-        if (!VALID_EDITABLE_STATUSES.contains(normalized)) {
-            throw new IllegalArgumentException("status must be ARMED or PAUSED");
-        }
-        return normalized;
-    }
-
-    private static String normalizeNickname(String raw, String pair, String conditionType) {
+    private static String normalizeNickname(String raw, String pair, AlertConditionType conditionType) {
         if (raw == null || raw.isBlank()) {
-            return pair + " " + conditionType.replace('_', ' ');
+            return pair + " " + conditionType.wireValue().replace('_', ' ');
         }
         String cleaned = raw.trim();
         if (cleaned.length() > MAX_NICKNAME_LENGTH) {
