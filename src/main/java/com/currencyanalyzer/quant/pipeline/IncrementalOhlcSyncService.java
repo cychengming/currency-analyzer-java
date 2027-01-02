@@ -2,6 +2,7 @@ package com.currencyanalyzer.quant.pipeline;
 
 import com.currencyanalyzer.marketdata.MarketDataService;
 import com.currencyanalyzer.marketdata.OhlcBar;
+import com.currencyanalyzer.util.LogSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -135,7 +136,7 @@ public class IncrementalOhlcSyncService {
             try {
                 reports.add(syncPair(pair));
             } catch (RuntimeException exception) {
-                log.warn("Incremental OHLC sync failed for {}: {}", sanitizeForLog(pair), exception.getMessage());
+                log.warn("Incremental OHLC sync failed for {}: {}", LogSanitizer.sanitize(pair), exception.getMessage());
                 reports.add(new OhlcSyncReport(pair, null, lastCompletedNyTradingDate(clock), 0, "error"));
             }
         }
@@ -189,17 +190,13 @@ public class IncrementalOhlcSyncService {
                         try {
                             syncPair(pair);
                         } catch (RuntimeException exception) {
-                            log.warn("Read-through OHLC sync failed for {}: {}", sanitizeForLog(pair), exception.getMessage());
+                            log.warn("Read-through OHLC sync failed for {}: {}", LogSanitizer.sanitize(pair), exception.getMessage());
                         }
                     }
                 }
             }
         }
         return repository.emitAlignedBars(pairs, startDate, effectiveEnd);
-    }
-
-    private static String sanitizeForLog(String value) {
-        return value == null ? "" : value.replace('\r', '_').replace('\n', '_');
     }
 
     public record OhlcSyncReport(

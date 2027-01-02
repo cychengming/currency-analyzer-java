@@ -28,59 +28,47 @@ class SpringAiMcpServerEndpointTests {
     @Test
     void extractsLogicalNameMapsToolsAndExecutesCalls() {
         McpSyncClient client = mock(McpSyncClient.class);
-        when(client.getClientInfo()).thenReturn(new McpSchema.Implementation("currency-analyzer-java - fred", "1.0.0"));
-        when(client.getServerInfo()).thenReturn(new McpSchema.Implementation("fred-server", "2.1.0"));
+        when(client.getClientInfo()).thenReturn(
+            McpSchema.Implementation.builder("currency-analyzer-java - fred", "1.0.0").build()
+        );
+        when(client.getServerInfo()).thenReturn(
+            McpSchema.Implementation.builder("fred-server", "2.1.0").build()
+        );
         when(client.isInitialized()).thenReturn(false, false, true);
 
-        McpSchema.Tool readTool = new McpSchema.Tool(
-            "get_cpi",
-            null,
-            "Fetch CPI",
-            Map.of("type", "object", "properties", Map.of("country", Map.of("type", "string"))),
-            null,
-            new McpSchema.ToolAnnotations(null, true, false, true, false, false),
-            null
-        );
-        McpSchema.Tool nullAnnotationsTool = new McpSchema.Tool(
-            "publish_note",
-            null,
-            null,
-            Map.of(),
-            null,
-            null,
-            null
-        );
-        McpSchema.Tool nullHintTool = new McpSchema.Tool(
-            "unspecified_hint",
-            null,
-            "No explicit readOnlyHint",
-            Map.of(),
-            null,
-            new McpSchema.ToolAnnotations(null, null, false, false, false, false),
-            null
-        );
-        McpSchema.Tool explicitFalseTool = new McpSchema.Tool(
-            "mutate_note",
-            null,
-            "Mutate",
-            Map.of(),
-            null,
-            new McpSchema.ToolAnnotations(null, false, true, false, false, false),
-            null
-        );
-        when(client.listTools()).thenReturn(new McpSchema.ListToolsResult(
-            Arrays.asList(readTool, nullAnnotationsTool, nullHintTool, explicitFalseTool, null),
-            null
-        ));
+        McpSchema.Tool readTool = McpSchema.Tool.builder(
+                "get_cpi",
+                Map.of("type", "object", "properties", Map.of("country", Map.of("type", "string")))
+            )
+            .description("Fetch CPI")
+            .annotations(new McpSchema.ToolAnnotations(null, true, false, true, false, false))
+            .build();
+        McpSchema.Tool nullAnnotationsTool = McpSchema.Tool.builder("publish_note", Map.of())
+            .build();
+        McpSchema.Tool nullHintTool = McpSchema.Tool.builder("unspecified_hint", Map.of())
+            .description("No explicit readOnlyHint")
+            .annotations(new McpSchema.ToolAnnotations(null, null, false, false, false, false))
+            .build();
+        McpSchema.Tool explicitFalseTool = McpSchema.Tool.builder("mutate_note", Map.of())
+            .description("Mutate")
+            .annotations(new McpSchema.ToolAnnotations(null, false, true, false, false, false))
+            .build();
+        when(client.listTools()).thenReturn(McpSchema.ListToolsResult.builder(
+            Arrays.asList(readTool, nullAnnotationsTool, nullHintTool, explicitFalseTool, null)
+        ).build());
         McpSchema.Content nonText = mock(McpSchema.Content.class);
         when(nonText.toString()).thenReturn("BinarySummary");
         when(client.callTool(any(McpSchema.CallToolRequest.class))).thenReturn(
-            new McpSchema.CallToolResult(
-                Arrays.asList(new McpSchema.TextContent("Line 1"), null, new McpSchema.TextContent(" "), nonText),
-                false,
-                null,
-                null
+            McpSchema.CallToolResult.builder(
+                Arrays.asList(
+                    McpSchema.TextContent.builder("Line 1").build(),
+                    null,
+                    McpSchema.TextContent.builder(" ").build(),
+                    nonText
+                )
             )
+                .isError(false)
+                .build()
         );
 
         SpringAiMcpServerEndpoint endpoint = new SpringAiMcpServerEndpoint(client);
@@ -115,10 +103,13 @@ class SpringAiMcpServerEndpointTests {
     void fallsBackCleanlyForMissingServerInfoNullResultsAndBlankNames() {
         McpSyncClient client = mock(McpSyncClient.class);
         when(client.getClientInfo()).thenReturn(null);
-        when(client.getServerInfo()).thenReturn(new McpSchema.Implementation("Macro Feed Server", ""));
+        when(client.getServerInfo()).thenReturn(new McpSchema.Implementation("Macro Feed Server", null, "", null, null, null));
         when(client.listTools()).thenReturn(null);
         when(client.callTool(any(McpSchema.CallToolRequest.class))).thenReturn(
-            new McpSchema.CallToolResult(List.of(), true, Map.of("reason", "rate_limited"), null)
+            McpSchema.CallToolResult.builder(List.of())
+                .isError(true)
+                .structuredContent(Map.of("reason", "rate_limited"))
+                .build()
         );
 
         SpringAiMcpServerEndpoint endpoint = new SpringAiMcpServerEndpoint(client);
@@ -133,7 +124,7 @@ class SpringAiMcpServerEndpointTests {
         McpSyncClient uninitializedClient = mock(McpSyncClient.class);
         when(uninitializedClient.getClientInfo()).thenThrow(new IllegalStateException("not ready"));
         when(uninitializedClient.getServerInfo()).thenThrow(new IllegalStateException("not ready"));
-        when(uninitializedClient.listTools()).thenReturn(new McpSchema.ListToolsResult(List.of(), null));
+        when(uninitializedClient.listTools()).thenReturn(McpSchema.ListToolsResult.builder(List.of()).build());
         when(uninitializedClient.callTool(any(McpSchema.CallToolRequest.class))).thenReturn(null);
 
         SpringAiMcpServerEndpoint fallback = new SpringAiMcpServerEndpoint(uninitializedClient);
@@ -189,9 +180,9 @@ class SpringAiMcpServerEndpointTests {
         assertTrue(props.policyFor("missing").isEmpty());
 
         McpSyncClient client = mock(McpSyncClient.class);
-        when(client.getClientInfo()).thenReturn(new McpSchema.Implementation("app - fred", "1.0"));
-        when(client.getServerInfo()).thenReturn(new McpSchema.Implementation("fred", "1.0"));
-        when(client.listTools()).thenReturn(new McpSchema.ListToolsResult(List.of(), null));
+        when(client.getClientInfo()).thenReturn(McpSchema.Implementation.builder("app - fred", "1.0").build());
+        when(client.getServerInfo()).thenReturn(McpSchema.Implementation.builder("fred", "1.0").build());
+        when(client.listTools()).thenReturn(McpSchema.ListToolsResult.builder(List.of()).build());
 
         @SuppressWarnings("unchecked")
         ObjectProvider<List<McpSyncClient>> provider = mock(ObjectProvider.class);

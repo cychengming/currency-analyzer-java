@@ -283,6 +283,12 @@ class TradeJournalIntegrationTests {
                 .content("{\"close_reason\":\"Target reached\",\"close_price\":1.2550,\"equity\":10000}"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.entry.realized_pnl").value(closeTo(150.0, 0.01)));
+
+        // Extreme equity / planned_risk_usd inputs are safely clamped without arithmetic overflow
+        mockMvc.perform(get("/api/trade/summary?equity=1e20&planned_risk_usd=1e20").session(bob))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.daily_limit_usd").value(closeTo(30_000_000.0, 0.01)))
+            .andExpect(jsonPath("$.projected_remaining_risk_usd").isNumber());
     }
 
     private void register(String username, String password) throws Exception {

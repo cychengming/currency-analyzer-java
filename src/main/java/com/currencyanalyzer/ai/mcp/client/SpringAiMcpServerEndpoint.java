@@ -71,7 +71,11 @@ public class SpringAiMcpServerEndpoint implements McpServerEndpoint {
     public ToolInvocationOutcome callTool(String remoteToolName, Map<String, Object> arguments) {
         ensureInitialized();
         Map<String, Object> args = arguments == null ? Map.of() : arguments;
-        McpSchema.CallToolResult result = client.callTool(new McpSchema.CallToolRequest(remoteToolName, args));
+        McpSchema.CallToolResult result = client.callTool(
+            McpSchema.CallToolRequest.builder(remoteToolName)
+                .arguments(args)
+                .build()
+        );
         if (result == null) {
             return new ToolInvocationOutcome(false, "");
         }

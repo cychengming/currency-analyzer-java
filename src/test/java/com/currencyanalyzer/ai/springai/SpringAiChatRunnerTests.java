@@ -17,7 +17,6 @@ import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
-import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.deepseek.DeepSeekAssistantMessage;
 import org.springframework.ai.deepseek.DeepSeekChatOptions;
@@ -410,11 +409,6 @@ class SpringAiChatRunnerTests {
                     .build();
                 return Flux.just(new ChatResponse(List.of(new Generation(message)), metadata));
             }
-
-            @Override
-            public ChatOptions getDefaultOptions() {
-                return DeepSeekChatOptions.builder().model("deepseek-flash").build();
-            }
         };
         SpringAiChatRunner runner = new SpringAiChatRunner(provider(model), marketTools(), "deepseek-flash", 200);
         AtomicInteger input = new AtomicInteger();
@@ -476,11 +470,6 @@ class SpringAiChatRunnerTests {
                 .build();
             return Flux.just(new ChatResponse(List.of(new Generation(message))));
         }
-
-        @Override
-        public ChatOptions getDefaultOptions() {
-            return DeepSeekChatOptions.builder().model("deepseek-flash").build();
-        }
     }
 
     private static final class ReasoningOnlyThenAnswer implements ChatModel {
@@ -523,11 +512,6 @@ class SpringAiChatRunnerTests {
                 ChatGenerationMetadata.builder().finishReason("STOP").build()
             );
             return Flux.just(new ChatResponse(List.of(generation)));
-        }
-
-        @Override
-        public ChatOptions getDefaultOptions() {
-            return DeepSeekChatOptions.builder().model("deepseek-flash").build();
         }
     }
 
@@ -572,11 +556,6 @@ class SpringAiChatRunnerTests {
                 ChatGenerationMetadata.builder().finishReason("STOP").build()
             ))));
         }
-
-        @Override
-        public ChatOptions getDefaultOptions() {
-            return DeepSeekChatOptions.builder().model("deepseek-flash").build();
-        }
     }
 
     private static final class FailingChatModel implements ChatModel {
@@ -594,11 +573,6 @@ class SpringAiChatRunnerTests {
         @Override
         public Flux<ChatResponse> stream(Prompt prompt) {
             return Flux.error(failure);
-        }
-
-        @Override
-        public ChatOptions getDefaultOptions() {
-            return DeepSeekChatOptions.builder().model("deepseek-flash").build();
         }
     }
 
@@ -624,11 +598,6 @@ class SpringAiChatRunnerTests {
                 return Flux.just(chunkAnswer(""));
             }
             return Flux.just(chunkAnswer("Quoted."));
-        }
-
-        @Override
-        public ChatOptions getDefaultOptions() {
-            return DeepSeekChatOptions.builder().model("deepseek-flash").build();
         }
 
         private static ChatResponse chunk(String id, String name, String arguments) {
@@ -673,11 +642,6 @@ class SpringAiChatRunnerTests {
                 );
             }
             return Flux.just(textChunk("Live rates and settings loaded.", "chatcmpl-dsml-2"));
-        }
-
-        @Override
-        public ChatOptions getDefaultOptions() {
-            return DeepSeekChatOptions.builder().model("deepseek-flash").build();
         }
 
         private static ChatResponse textChunk(String text, String id) {
@@ -921,11 +885,6 @@ class SpringAiChatRunnerTests {
                 .content("US CPI release is scheduled.")
                 .build();
             return Flux.just(new ChatResponse(List.of(new Generation(answer))));
-        }
-
-        @Override
-        public ChatOptions getDefaultOptions() {
-            return DeepSeekChatOptions.builder().model("deepseek-flash").build();
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.currencyanalyzer.ai.rag;
 
+import com.currencyanalyzer.util.LogSanitizer;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -186,8 +187,8 @@ public class RagIngestionService {
         } catch (RuntimeException exception) {
             log.warn(
                 "Embedding model unavailable while indexing '{}'; storing text chunks for keyword search ({})",
-                documentTitle,
-                exception.getMessage()
+                LogSanitizer.sanitize(documentTitle),
+                LogSanitizer.sanitize(exception.getMessage())
             );
             return List.of();
         }

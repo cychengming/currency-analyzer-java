@@ -22,6 +22,8 @@ public class TradeJournalService {
 
     private static final double DEFAULT_DAILY_RISK_LIMIT_PCT = 3.0;
     private static final double DEFAULT_FALLBACK_EQUITY = 10_000.0;
+    private static final double MAX_EQUITY_USD = 1_000_000_000.0;
+    private static final double MAX_PLANNED_RISK_USD = 1_000_000_000.0;
     private static final int MAX_PAIR_LENGTH = 64;
     private static final int MAX_TEXT_LENGTH = 4000;
     private static final String SIDE_LONG = "long";
@@ -55,13 +57,13 @@ public class TradeJournalService {
 
     public RiskSummary computeSummary(String username, Double rawEquity, Double rawPlannedRiskUsd) {
         double equity = rawEquity != null && Double.isFinite(rawEquity) && rawEquity >= 0.0
-            ? rawEquity
+            ? Math.min(MAX_EQUITY_USD, rawEquity)
             : DEFAULT_FALLBACK_EQUITY;
         double plannedRisk = rawPlannedRiskUsd != null && Double.isFinite(rawPlannedRiskUsd)
-            ? rawPlannedRiskUsd
+            ? Math.max(-MAX_PLANNED_RISK_USD, Math.min(MAX_PLANNED_RISK_USD, rawPlannedRiskUsd))
             : 0.0;
 
-        double dailyLimitPct = resolveDailyRiskLimitPct(username);
+        double dailyLimitPct = Math.max(0.0, Math.min(100.0, resolveDailyRiskLimitPct(username)));
         double dailyLimitUsd = round(equity * (dailyLimitPct / 100.0), 2);
 
         LocalDate todayUtc = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);

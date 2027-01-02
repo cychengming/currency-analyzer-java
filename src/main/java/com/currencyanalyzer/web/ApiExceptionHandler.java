@@ -4,6 +4,7 @@ import com.currencyanalyzer.ai.chat.AiResponseInProgressException;
 import com.currencyanalyzer.ai.chat.AiUsageLimitException;
 import com.currencyanalyzer.alerts.AlertDeliveryException;
 import com.currencyanalyzer.storage.StorageException;
+import com.currencyanalyzer.util.LogSanitizer;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,7 +48,7 @@ public class ApiExceptionHandler {
         IllegalArgumentException exception,
         HttpServletRequest request
     ) {
-        log.debug("Bad request for {}", request.getRequestURI(), exception);
+        log.debug("Bad request for {}", LogSanitizer.sanitize(request.getRequestURI()), exception);
         return ResponseEntity.badRequest().body(Map.of(
             "success", false,
             "error", exception.getMessage() == null ? "Invalid request" : exception.getMessage()
@@ -59,7 +60,7 @@ public class ApiExceptionHandler {
         AccessDeniedException exception,
         HttpServletRequest request
     ) {
-        log.debug("Access denied for {}", request.getRequestURI());
+        log.debug("Access denied for {}", LogSanitizer.sanitize(request.getRequestURI()));
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
             "success", false,
             "error", exception.getMessage() == null ? "Access denied" : exception.getMessage()
@@ -71,7 +72,7 @@ public class ApiExceptionHandler {
         MaxUploadSizeExceededException exception,
         HttpServletRequest request
     ) {
-        log.debug("Upload exceeds size limit for {}", request.getRequestURI());
+        log.debug("Upload exceeds size limit for {}", LogSanitizer.sanitize(request.getRequestURI()));
         return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(Map.of(
             "success", false,
             "error", "Uploaded file exceeds the maximum allowed size"
@@ -83,7 +84,11 @@ public class ApiExceptionHandler {
         StorageException exception,
         HttpServletRequest request
     ) {
-        log.warn("Storage operation failed for {}: {}", request.getRequestURI(), exception.getMessage());
+        log.warn(
+            "Storage operation failed for {}: {}",
+            LogSanitizer.sanitize(request.getRequestURI()),
+            LogSanitizer.sanitize(exception.getMessage())
+        );
         return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of(
             "success", false,
             "error", exception.getMessage() == null ? "Storage operation failed" : exception.getMessage()
@@ -95,7 +100,11 @@ public class ApiExceptionHandler {
         AlertDeliveryException exception,
         HttpServletRequest request
     ) {
-        log.warn("Alert notification delivery failed for {}: {}", request.getRequestURI(), exception.getMessage());
+        log.warn(
+            "Alert notification delivery failed for {}: {}",
+            LogSanitizer.sanitize(request.getRequestURI()),
+            LogSanitizer.sanitize(exception.getMessage())
+        );
         return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of(
             "success", false,
             "error", exception.getMessage() == null ? "Alert delivery failed" : exception.getMessage()
@@ -107,7 +116,7 @@ public class ApiExceptionHandler {
         NoResourceFoundException exception,
         HttpServletRequest request
     ) {
-        log.debug("No handler for {}", request.getRequestURI());
+        log.debug("No handler for {}", LogSanitizer.sanitize(request.getRequestURI()));
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
             "success", false,
             "error", "Not found"
@@ -119,7 +128,7 @@ public class ApiExceptionHandler {
         Exception exception,
         HttpServletRequest request
     ) {
-        log.error("Unhandled request failure for {}", request.getRequestURI(), exception);
+        log.error("Unhandled request failure for {}", LogSanitizer.sanitize(request.getRequestURI()), exception);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of(
             "success", false,
             "error", "Internal server error"

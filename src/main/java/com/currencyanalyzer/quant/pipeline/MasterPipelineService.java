@@ -4,6 +4,7 @@ import com.currencyanalyzer.marketdata.MarketDataService;
 import com.currencyanalyzer.marketdata.OhlcBar;
 import com.currencyanalyzer.trade.TradeJournalRepository;
 import com.currencyanalyzer.trade.TradeJournalRepository.TradeRecord;
+import com.currencyanalyzer.util.LogSanitizer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
@@ -251,8 +252,7 @@ public class MasterPipelineService {
                     merged.put(pair, List.copyOf(inMemory));
                 }
             } catch (RuntimeException exception) {
-                String safePair = pair == null ? "" : pair.replace('\r', '_').replace('\n', '_');
-                log.warn("Read-only OHLC fetch failed for live targets ({}): {}", safePair, exception.getMessage());
+                log.warn("Read-only OHLC fetch failed for live targets ({}): {}", LogSanitizer.sanitize(pair), exception.getMessage());
             }
         }
         return Map.copyOf(merged);
