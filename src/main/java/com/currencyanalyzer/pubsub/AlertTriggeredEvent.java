@@ -1,7 +1,7 @@
 package com.currencyanalyzer.pubsub;
 
-import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
-import com.currencyanalyzer.alerts.UserAlertRuleRepository.UserAlertEntry;
+import com.currencyanalyzer.alerts.AlertEntry;
+import com.currencyanalyzer.alerts.UserAlertEntry;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 import java.util.UUID;

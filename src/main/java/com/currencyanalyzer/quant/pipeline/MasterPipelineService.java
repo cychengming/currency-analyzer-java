@@ -3,7 +3,7 @@ package com.currencyanalyzer.quant.pipeline;
 import com.currencyanalyzer.marketdata.MarketDataService;
 import com.currencyanalyzer.marketdata.OhlcBar;
 import com.currencyanalyzer.trade.TradeJournalRepository;
-import com.currencyanalyzer.trade.TradeJournalRepository.TradeRecord;
+import com.currencyanalyzer.trade.TradeRecord;
 import com.currencyanalyzer.util.LogSanitizer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -468,7 +468,7 @@ public class MasterPipelineService {
         double netUnits = 0.0;
         for (TradeRecord trade : openTrades) {
             double qty = trade.quantity() != null ? trade.quantity() : 0.0;
-            netUnits += "short".equalsIgnoreCase(trade.side()) ? -qty : qty;
+            netUnits += trade.isShort() ? -qty : qty;
         }
         if (!masterActive) {
             return Math.abs(netUnits) > 1e-9 ? ALIGNMENT_DIVERGENT : ALIGNMENT_FLAT;

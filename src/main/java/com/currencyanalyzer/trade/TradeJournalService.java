@@ -1,8 +1,6 @@
 package com.currencyanalyzer.trade;
 
-import com.currencyanalyzer.trade.TradeJournalRepository.DailyRiskAggregate;
 import com.currencyanalyzer.trade.TradeJournalRepository.NewTradeRow;
-import com.currencyanalyzer.trade.TradeJournalRepository.TradeRecord;
 import com.currencyanalyzer.trade.TradeJournalRepository.UpdatedTradeRow;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,9 +24,6 @@ public class TradeJournalService {
     private static final double MAX_PLANNED_RISK_USD = 1_000_000_000.0;
     private static final int MAX_PAIR_LENGTH = 64;
     private static final int MAX_TEXT_LENGTH = 4000;
-    private static final String SIDE_LONG = "long";
-    private static final String SIDE_SHORT = "short";
-    private static final String STATUS_CLOSED = "closed";
 
     private final TradeJournalRepository repository;
     private final Clock clock;
@@ -153,10 +148,10 @@ public class TradeJournalService {
             }
         }
 
-        Double closePrice = STATUS_CLOSED.equalsIgnoreCase(existing.status())
+        Double closePrice = existing.isClosed()
             ? validateOptionalPositive(request.closePrice(), "close_price", existing.closePrice())
             : existing.closePrice();
-        String closeReason = STATUS_CLOSED.equalsIgnoreCase(existing.status())
+        String closeReason = existing.isClosed()
             ? normalizeText(request.closeReason(), "close_reason", false, existing.closeReason())
             : existing.closeReason();
 
@@ -208,8 +203,8 @@ public class TradeJournalService {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", record.id());
         map.put("pair", record.pair());
-        map.put("side", record.side());
-        map.put("status", record.status());
+        map.put("side", record.side().wireValue());
+        map.put("status", record.status().wireValue());
         map.put("entry_price", record.entryPrice());
         map.put("stop_price", record.stopPrice());
         map.put("close_price", record.closePrice());
@@ -228,13 +223,13 @@ public class TradeJournalService {
     }
 
     private static Double computeRealizedPnl(TradeRecord record) {
-        if (!STATUS_CLOSED.equalsIgnoreCase(record.status())
+        if (!record.isClosed()
             || record.closePrice() == null
             || record.entryPrice() == null
             || record.quantity() == null) {
             return null;
         }
-        double diff = SIDE_SHORT.equalsIgnoreCase(record.side())
+        double diff = record.isShort()
             ? (record.entryPrice() - record.closePrice())
             : (record.closePrice() - record.entryPrice());
         return round(diff * record.quantity(), 2);
@@ -253,19 +248,16 @@ public class TradeJournalService {
             throw new IllegalArgumentException("Valid asset pair (e.g. EUR/USD) is required");
         }
 
-        String side = request.side() == null ? "" : request.side().trim().toLowerCase(Locale.ROOT);
-        if (!SIDE_LONG.equals(side) && !SIDE_SHORT.equals(side)) {
-            throw new IllegalArgumentException("side must be 'long' or 'short'");
-        }
+        TradeSide side = TradeSide.fromValue(request.side());
 
         double entryPrice = requirePositive(request.entryPrice(), "entry_price");
         double stopPrice = requirePositive(request.stopPrice(), "stop_price");
         double quantity = requirePositive(request.quantity(), "quantity");
 
-        if (SIDE_LONG.equals(side) && stopPrice >= entryPrice) {
+        if (side == TradeSide.LONG && stopPrice >= entryPrice) {
             throw new IllegalArgumentException("For a long trade, stop_price must be below entry_price");
         }
-        if (SIDE_SHORT.equals(side) && stopPrice <= entryPrice) {
+        if (side == TradeSide.SHORT && stopPrice <= entryPrice) {
             throw new IllegalArgumentException("For a short trade, stop_price must be above entry_price");
         }
 
@@ -330,7 +322,7 @@ public class TradeJournalService {
 
     private record ValidatedTradeFields(
         String pair,
-        String side,
+        TradeSide side,
         double entryPrice,
         double stopPrice,
         double quantity,

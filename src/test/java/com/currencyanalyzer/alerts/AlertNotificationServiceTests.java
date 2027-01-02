@@ -1,6 +1,5 @@
 package com.currencyanalyzer.alerts;
 
-import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
 import com.currencyanalyzer.alerts.AlertNotificationService.DeliveryResult;
 import com.currencyanalyzer.pubsub.AlertTriggeredEvent;
 import org.junit.jupiter.api.Test;

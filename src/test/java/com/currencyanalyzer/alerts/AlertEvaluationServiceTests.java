@@ -1,10 +1,6 @@
 package com.currencyanalyzer.alerts;
 
 import com.currencyanalyzer.alerts.AlertEvaluationService.EvaluationSummary;
-import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertEntry;
-import com.currencyanalyzer.alerts.AlertMonitoringRepository.AlertPreference;
-import com.currencyanalyzer.alerts.UserAlertRuleRepository.AlertRule;
-import com.currencyanalyzer.alerts.UserAlertRuleRepository.UserAlertEntry;
 import com.currencyanalyzer.auth.UserRepository;
 import com.currencyanalyzer.marketdata.HistoricalPoint;
 import com.currencyanalyzer.marketdata.LiveRate;
@@ -291,9 +287,9 @@ class AlertEvaluationServiceTests {
 
         UUID ruleId = UUID.randomUUID();
         AlertRule eurRule = new AlertRule(
-            ruleId, 1L, "EUR/USD", "EUR Break", UserAlertRuleRepository.COND_CROSS_ABOVE,
-            1.1000, 30, 20, 50, "both", UserAlertRuleRepository.FREQ_ONCE, 3600, true,
-            UserAlertRuleRepository.STATUS_ARMED, 1.1050, null, NOW.minusSeconds(60), NOW.minusSeconds(60)
+            ruleId, 1L, "EUR/USD", "EUR Break", AlertConditionType.CROSS_ABOVE,
+            1.1000, 30, 20, 50, "both", AlertFrequency.ONCE, 3600, true,
+            AlertRuleStatus.ARMED, 1.1050, null, NOW.minusSeconds(60), NOW.minusSeconds(60)
         );
         when(monitoringService.isMonitoringActive()).thenReturn(true);
         when(monitoringService.getSettings()).thenReturn(Map.of("enable_alerts", true));

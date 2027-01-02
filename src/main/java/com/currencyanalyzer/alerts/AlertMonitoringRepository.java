@@ -1,6 +1,5 @@
 package com.currencyanalyzer.alerts;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -324,37 +323,5 @@ public class AlertMonitoringRepository {
             rs.getInt("ma_long_period"),
             rs.getString("signal_type")
         );
-    }
-
-    public record AlertEntry(
-        long id,
-        String pair,
-        @JsonProperty("percent_change") Double percentChange,
-        @JsonProperty("old_rate") Double oldRate,
-        @JsonProperty("new_rate") Double newRate,
-        String timestamp,
-        @JsonProperty("email_sent") boolean emailSent,
-        @JsonProperty("alert_type") String alertType,
-        @JsonProperty("trigger_value") Double triggerValue,
-        @JsonProperty("threshold_value") Double thresholdValue
-    ) {
-    }
-
-    public record AlertPreference(
-        String pair,
-        boolean enabled,
-        String alertType,
-        Double customThreshold,
-        Integer customPeriod,
-        boolean enableTrendConsistency,
-        int lookbackYears,
-        Double priceHigh,
-        Double priceLow,
-        String triggerType,
-        String volatilityType,
-        int maShortPeriod,
-        int maLongPeriod,
-        String signalType
-    ) {
     }
 }
