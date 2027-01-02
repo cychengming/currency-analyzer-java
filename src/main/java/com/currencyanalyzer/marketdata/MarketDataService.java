@@ -1,5 +1,6 @@
 package com.currencyanalyzer.marketdata;
 
+import com.currencyanalyzer.util.LogSanitizer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -763,7 +764,12 @@ public class MarketDataService {
             });
             return new ArrayList<>(byDate.values());
         } catch (RuntimeException exception) {
-            log.warn("Unable to fetch Frankfurter history for {}/{}: {}", base, quote, rootMessage(exception));
+            log.warn(
+                "Unable to fetch Frankfurter history for {}/{}: {}",
+                LogSanitizer.sanitize(base),
+                LogSanitizer.sanitize(quote),
+                LogSanitizer.sanitize(rootMessage(exception))
+            );
             return List.of();
         }
     }
@@ -867,24 +873,31 @@ public class MarketDataService {
     }
 
     private void handleYahooFailure(String endpoint, String symbol, RuntimeException exception) {
+        String safeEndpoint = LogSanitizer.sanitize(endpoint);
+        String safeSymbol = LogSanitizer.sanitize(symbol);
         if (isTooManyRequests(exception) && yahooRateLimitCooldownMs > 0L) {
             long now = clock.millis();
             long until = now + yahooRateLimitCooldownMs;
             long previous = yahooCooldownUntilMillis.getAndAccumulate(until, Math::max);
-            metrics.recordYahooRateLimited(endpoint);
+            metrics.recordYahooRateLimited(safeEndpoint);
             if (previous <= now) {
                 log.warn(
                     "Yahoo Finance rate-limited ({}) for {}; pausing Yahoo requests for {} ms",
-                    endpoint,
-                    symbol,
+                    safeEndpoint,
+                    safeSymbol,
                     yahooRateLimitCooldownMs
                 );
             } else {
-                log.debug("Yahoo Finance rate-limited ({}) for {} during active cooldown", endpoint, symbol);
+                log.debug("Yahoo Finance rate-limited ({}) for {} during active cooldown", safeEndpoint, safeSymbol);
             }
             return;
         }
-        log.warn("Unable to fetch Yahoo {} for {}: {}", endpoint, symbol, rootMessage(exception));
+        log.warn(
+            "Unable to fetch Yahoo {} for {}: {}",
+            safeEndpoint,
+            safeSymbol,
+            LogSanitizer.sanitize(rootMessage(exception))
+        );
     }
 
     private static boolean isTooManyRequests(Throwable throwable) {
